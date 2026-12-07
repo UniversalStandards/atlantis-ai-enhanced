@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {paginate,replaceSnapshot,reconcileGroups,toRecord,refresh} from './refresh-portfolio.mjs';
+const record=n=>({number:n,title:'Task '+n,state:'open',html_url:'https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/'+n,user:{login:'example'},body:'</script><script>bad</script>'});
+const html=replaceSnapshot('<script type="application/json" id="data">{}</script>',{rows:[toRecord(record(1),true)],groups:[['old',[1]]],connected:[],critical:[]});
+test('paginate across full page',async()=>{const rows=await paginate(async p=>p.endsWith('page=1')?Array.from({length:100},(_,i)=>record(i+1)):[record(101)],'/issues');assert.equal(rows.length,101)});
+test('reject duplicate pages',async()=>{await assert.rejects(paginate(async()=>Array.from({length:100},(_,i)=>record(i+1)),'/issues'),/Duplicate/)});
+test('new records never lost',()=>{assert.deepEqual(reconcileGroups([['a',[1]]],[{number:1},{number:2}]),[['a',[1]],['Newly discovered — classify before acceptance',[2]]])});
+test('snapshot safely embeds hostile text',()=>{const out=replaceSnapshot(html,{body:'</script><script>bad</script>'});assert.equal((out.match(/<\/script>/g)||[]).length,1);assert.ok(out.includes('\\u003c'))});
+test('refresh preserves historical missing records and exact tree',async()=>{const data=await refresh(html,async p=>{if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};if(p.includes('/git/trees/'))return {tree:[{type:'blob',path:'README.md'}],truncated:false};if(p.includes('/issues?'))return [record(2)];throw Error(p)});assert.equal(data.rows.length,2);assert.match(data.rows.find(x=>x.number===1).source,/Historical/);assert.equal(data.head,'a'.repeat(40));assert.deepEqual(data.files,['README.md'])});
+test('private canonical repository rejected',async()=>{await assert.rejects(refresh(html,async()=>({visibility:'private',private:true})),/non-public/)});
