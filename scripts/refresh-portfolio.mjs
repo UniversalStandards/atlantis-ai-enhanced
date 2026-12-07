@@ -31,7 +31,12 @@ export function reconcileGroups(groups, rows) {
   const live=new Set(rows.map(r=>r.number)), seen=new Set();
   const next=groups.map(([name,ids])=>[name,ids.filter(id=>live.has(id)&&!seen.has(id)&&(seen.add(id),true))]);
   const newIds=rows.filter(r=>!seen.has(r.number)).map(r=>r.number);
-  if(newIds.length)next.push(['Newly discovered — classify before acceptance',newIds]);
+  if (newIds.length) {
+    const label = 'Newly discovered — classify before acceptance';
+    const existing = next.find(([name]) => name === label);
+    if (existing) existing[1].push(...newIds);
+    else next.push([label, newIds]);
+  }
   return next;
 }
 async function get(path) {
