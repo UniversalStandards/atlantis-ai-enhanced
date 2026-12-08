@@ -53,3 +53,21 @@ test('malformed connected tree remains unverified without exposing stale invento
   assert.equal(data.connected[0].errors,true);
   assert.equal(data.connected[0].roots,undefined);
 });
+
+test('invalid canonical entry type and empty connected paths are never accepted',async()=>{
+  const read=async p=>{
+    if(p.endsWith('/atlantis-ai-enhanced')||p.endsWith('/related'))return {visibility:'public',private:false,default_branch:'main'};
+    if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
+    if(p.includes('/git/trees/'))return {sha:'b'.repeat(40),tree:[{path:'README.md',type:'invalid'}],truncated:false};
+    throw Error(p);
+  };
+  await assert.rejects(refresh(html,read),/Incomplete canonical tree/);
+  const withConnected=replaceSnapshot(html,{rows:[],groups:[],connected:[{name:'related'}],critical:[]});
+  const data=await refresh(withConnected,async p=>{
+    if(p.includes('/related/git/trees/'))return {sha:'b'.repeat(40),tree:[{path:'',type:'blob'}],truncated:false};
+    if(p.includes('/git/trees/'))return {tree:[],truncated:false};
+    if(p.includes('/issues?'))return [];
+    return read(p);
+  });
+  assert.equal(data.connected[0].errors,true);
+});

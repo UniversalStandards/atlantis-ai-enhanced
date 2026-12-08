@@ -45,13 +45,14 @@ async function get(path) {
   if(!response.ok)throw new Error(`GitHub read failed: HTTP ${response.status} (${path.split('?')[0]})`);
   return response.json();
 }
+const validTreeEntry=x=>!!x&&typeof x.path==='string'&&x.path.length>0&&['blob','tree','commit'].includes(x.type);
 export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
   const old=JSON.parse(match[2]);const root=`/repos/${OWNER}/${REPO}`;
   const canonical=await read(root);if(canonical.visibility!=='public'||canonical.private)throw new Error('Refusing to export non-public canonical repository');
   const branch=await read(`${root}/branches/${encodeURIComponent(REF)}`);const head=branch.commit?.sha;
   if(!/^[0-9a-f]{40}$/i.test(head??''))throw new Error('Cannot establish exact canonical head');
-  const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>typeof x.path!=='string'||typeof x.type!=='string'))throw new Error('Incomplete canonical tree');
+  const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete canonical tree');
   const liveRows=(await paginate(read,`${root}/issues?state=all`)).map(r=>toRecord(r,true));
   const liveIds=new Set(liveRows.map(r=>r.number));
   const rows=[...liveRows,...old.rows.filter(r=>!liveIds.has(r.number)).map(r=>({...r,source:[r.source,'Historical record absent on refresh; last-known state only, not current acceptance'].filter(Boolean).join(' · ')}))];
@@ -61,7 +62,7 @@ export async function refresh(html, read=get) {
     try {
       const meta=await read(p);if(meta.visibility!=='public'||meta.private) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
       const issues=(await paginate(read,`${p}/issues?state=all`)).map(x=>toRecord(x));
-      let inventory={};try{const t=await read(`${p}/git/trees/${encodeURIComponent(meta.default_branch)}?recursive=1`);if(t.truncated!==false||!Array.isArray(t.tree)||!(/^[0-9a-f]{40}$/i.test(t.sha??''))||t.tree.some(x=>typeof x.path!=='string'))throw new Error('Incomplete connected tree');inventory={sha:t.sha,entries:t.tree.length,roots:t.tree.filter(x=>!x.path.includes('/')).map(x=>x.path),errors:false};}catch{inventory={errors:true};}
+      let inventory={};try{const t=await read(`${p}/git/trees/${encodeURIComponent(meta.default_branch)}?recursive=1`);if(t.truncated!==false||!Array.isArray(t.tree)||!(/^[0-9a-f]{40}$/i.test(t.sha??''))||t.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete connected tree');inventory={sha:t.sha,entries:t.tree.length,roots:t.tree.filter(x=>!x.path.includes('/')).map(x=>x.path),errors:false};}catch{inventory={errors:true};}
       connected.push({name:r.name,issues,issuePageFull:false,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
