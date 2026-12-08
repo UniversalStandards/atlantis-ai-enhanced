@@ -21,6 +21,27 @@ test('successive refreshes preserve manually classified tasks and reuse the disc
   assert.deepEqual(reconcileGroups(second, [{number: 8}, {number: 69}, {number: 70}]), second);
 });
 
+test('issue pagination order does not change the serialized snapshot', async () => {
+  const discovery = 'Newly discovered — classify before acceptance';
+  const previous = replaceSnapshot(html, {
+    rows: [record(9), record(3), record(8), record(4)].map(row => toRecord(row, true)),
+    groups: [['Curated', [9, 3]], [discovery, [8, 4]]],
+    connected: [{name: 'related'}]
+  });
+  const read = (canonical, related) => async path => {
+    if (path.endsWith('/related')) return {visibility: 'public', default_branch: 'main'};
+    if (path.includes('/related/issues?')) return related.map(record);
+    if (path.includes('/issues?')) return canonical.map(record);
+    return readForChecks(async () => ({total_count: 0, check_runs: []}))(path);
+  };
+  const first = await refresh(previous, read([9, 7, 3, 6, 8], [5, 2]));
+  const second = await refresh(previous, read([6, 8, 3, 7, 9], [2, 5]));
+  assert.deepEqual(first.rows.map(row => row.number), [3, 4, 6, 7, 8, 9]);
+  assert.deepEqual(first.groups, [['Curated', [9, 3]], [discovery, [4, 6, 7, 8]]]);
+  assert.deepEqual(first.connected[0].issues.map(row => row.number), [5, 2]);
+  assert.equal(replaceSnapshot(previous, first), replaceSnapshot(previous, second));
+});
+
 
 test('canonical head movement aborts snapshot',async()=>{
   let reads=0;

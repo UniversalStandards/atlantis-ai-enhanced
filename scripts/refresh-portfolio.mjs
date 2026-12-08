@@ -33,12 +33,10 @@ export function reconcileGroups(groups, rows) {
   const live=new Set(rows.map(r=>r.number)), seen=new Set();
   const next=groups.map(([name,ids])=>[name,ids.filter(id=>live.has(id)&&!seen.has(id)&&(seen.add(id),true))]);
   const newIds=rows.filter(r=>!seen.has(r.number)).map(r=>r.number);
-  if (newIds.length) {
-    const label = 'Newly discovered — classify before acceptance';
-    const existing = next.find(([name]) => name === label);
-    if (existing) existing[1].push(...newIds);
-    else next.push([label, newIds]);
-  }
+  const label = 'Newly discovered — classify before acceptance';
+  const existing = next.find(([name]) => name === label);
+  if (existing) existing[1] = [...existing[1], ...newIds].sort((a, b) => a - b);
+  else if (newIds.length) next.push([label, newIds.sort((a, b) => a - b)]);
   return next;
 }
 async function get(path) {
@@ -101,13 +99,14 @@ export async function refresh(html, read=get) {
     const source = [...sources.filter(value => value !== historicalNotice), historicalNotice].join(sourceSeparator);
     return {...row, source};
   });
-  const rows = [...liveRows, ...historicalRows];
+  const rows = [...liveRows, ...historicalRows].sort((a, b) => a.number - b.number);
   const connected=[];
   for(const r of old.connected) {
     const p=`/repos/${OWNER}/${encodeURIComponent(r.name)}`;
     try {
       const meta=await read(p);if(meta.visibility!=='public'||meta.private) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
-      const issues=(await paginate(read,`${p}/issues?state=all`)).map(x=>toRecord(x));
+      const issues = (await paginate(read, `${p}/issues?state=all`))
+        .map(x => toRecord(x)).sort((a, b) => b.number - a.number);
       let inventory={};try{const t=await read(`${p}/git/trees/${encodeURIComponent(meta.default_branch)}?recursive=1`);if(t.truncated!==false||!Array.isArray(t.tree)||!(/^[0-9a-f]{40}$/i.test(t.sha??''))||t.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete connected tree');inventory={sha:t.sha,entries:t.tree.length,roots:t.tree.filter(x=>!x.path.includes('/')).map(x=>x.path),errors:false};}catch{inventory={errors:true};}
       connected.push({name:r.name,issues,issuePageFull:false,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
