@@ -383,6 +383,7 @@ test('review collection bounds requests and keeps output stable across response 
 test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
   const template = readFileSync(new URL('../docs/operations/portfolio-control-center.html', import.meta.url), 'utf8');
   const rows = [71, 72, 73].map(number => toRecord(reviewPull(number), true));
+  const eventUrl = 'https://api.github.com/repos/' + commentRepo + '/issues/events/101';
   const url = reviewPull(71).html_url + '#pullrequestreview-1';
   const snapshot = {
     head: checkHead, rows, groups: [['Canonical', [71, 72, 73]]], critical: [], files: [], original: '',
@@ -390,7 +391,8 @@ test('dashboard renders review coverage and keeps matching external pull numbers
       ...rows[0], url: 'https://github.com/UniversalStandards/other/pull/71'
     }]}],
     issueTimelines: [
-      {number: 71, status: 'partial', events: [{id: 101, actor: 'Canonical actor', created: '2026-12-01T10:00:00Z', event: 'review_requested'}]},
+      {number: 71, status: 'partial', events: [{id: 101, actor: 'Canonical actor', created: '2026-12-01T10:00:00Z', event: 'review_requested', url: eventUrl},
+        {id: 102, actor: null, created: '2026-12-01T10:00:01Z', event: 'closed', url: 'https://api.github.com/repos/other/repo/issues/events/102'}]},
       {number: 72, status: 'complete', events: []},
       {number: 73, status: 'unavailable', events: []}
     ],
@@ -437,7 +439,8 @@ test('dashboard renders review coverage and keeps matching external pull numbers
   assert.match(group.text, /GitHub returned no lifecycle events in the selected categories/);
   assert.match(group.text, /Lifecycle metadata unavailable/);
   const descendants = node => [node, ...node.children.flatMap(descendants)];
-  assert.ok(descendants(group).some(node => node.href === reviewPull(71).html_url + '#event-101'));
+  assert.ok(descendants(group).some(node => node.href === eventUrl));
+  assert.ok(descendants(group).every(node => !node.href?.includes('/other/repo/issues/events/102')));
   assert.doesNotMatch(active.get('connected').text, /Canonical actor|GitHub lifecycle events/);
   const legacy = render({...snapshot, pullReviews: undefined, issueTimelines: undefined});
   assert.match(legacy.get('timeline-coverage').text, /unavailable for this snapshot/);
@@ -480,7 +483,9 @@ test('canonical issue and PR timeline reads project only allowlisted chronologic
   const [populated, empty] = data.issueTimelines;
   assert.equal(populated.status, 'complete');
   assert.deepEqual(populated.events.map(event => event.id), [101, ...Array.from({length: 99}, (_, i) => i + 1)]);
-  assert.deepEqual(populated.events[0], {id: 101, event: 'reopened', actor: null, created: '2026-11-30T10:00:00Z'});
+  assert.deepEqual(populated.events[0], {
+    id: 101, event: 'reopened', actor: null, created: '2026-11-30T10:00:00Z', url: lifecycleEvent(101).url
+  });
   assert.equal(populated.events[1].actor, 'service[bot]');
   assert.deepEqual(empty, {number: 2, status: 'complete', events: []});
   assert.doesNotMatch(JSON.stringify(data), /Sensitive raw timeline|private-timeline@example|other\/private|Stale timeline actor/);

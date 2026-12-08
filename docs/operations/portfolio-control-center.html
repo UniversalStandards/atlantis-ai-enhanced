@@ -72,12 +72,18 @@ function lifecycleHistory(p, row) {
   }
   if (!entry.events.length) return;
   const list = el("ul", undefined, section);
-  const kind = row.type === "PR" ? "pull" : "issues";
-  const source = "https://github.com/UniversalStandards/atlantis-ai-enhanced/" + kind + "/" + row.number;
+  const source = "https://api.github.com/repos/UniversalStandards/atlantis-ai-enhanced/issues/events/";
   for (const event of entry.events) {
     const item = el("li", undefined, list);
     const label = event.event.replaceAll("_", " ");
-    link(item, label, source + "#event-" + event.id);
+    if (Number.isSafeInteger(event.id) && event.id > 0 && event.url === source + event.id) {
+      const reference = el("a", label, item);
+      reference.href = event.url;
+      reference.target = "_blank";
+      reference.rel = "noopener noreferrer";
+    } else {
+      el("span", label, item);
+    }
     el("span", " · " + (event.actor ?? "Unknown actor") + " · " + event.created, item);
   }
 }

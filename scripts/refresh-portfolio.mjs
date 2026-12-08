@@ -229,7 +229,7 @@ async function readIssueTimelines(read, root, liveRows) {
             throw new Error('Invalid lifecycle event');
           }
           seen.add(id);
-          verified.push({id, event, created, actor});
+          verified.push({id, event, created, actor, url: eventSource});
         }
         events.push(...verified);
         status = batch.length < timelinePageSize ? 'complete' : 'partial';
