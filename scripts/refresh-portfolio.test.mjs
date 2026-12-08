@@ -20,3 +20,36 @@ test('successive refreshes preserve manually classified tasks and reuse the disc
   ]);
   assert.deepEqual(reconcileGroups(second, [{number: 8}, {number: 69}, {number: 70}]), second);
 });
+
+
+test('canonical head movement aborts snapshot',async()=>{
+  let reads=0;
+  await assert.rejects(refresh(html,async p=>{
+    if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};
+    if(p.includes('/branches/'))return {commit:{sha:(++reads===1?'a':'b').repeat(40)}};
+    if(p.includes('/git/trees/'))return {tree:[],truncated:false};
+    if(p.includes('/issues?'))return [record(2)];
+    throw Error(p);
+  }),/Canonical head changed/);
+});
+test('unknown canonical tree completeness aborts snapshot',async()=>{
+  await assert.rejects(refresh(html,async p=>{
+    if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};
+    if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
+    if(p.includes('/git/trees/'))return {tree:[]};
+    throw Error(p);
+  }),/Incomplete canonical tree/);
+});
+test('malformed connected tree remains unverified without exposing stale inventory',async()=>{
+  const withConnected=replaceSnapshot(html,{rows:[],groups:[],connected:[{name:'related',roots:['old-private-file']}],critical:[]});
+  const data=await refresh(withConnected,async p=>{
+    if(p.endsWith('/atlantis-ai-enhanced')||p.endsWith('/related'))return {visibility:'public',private:false,default_branch:'main'};
+    if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
+    if(p.includes('/related/git/trees/'))return {sha:'b'.repeat(40),truncated:false,tree:[{}]};
+    if(p.includes('/git/trees/'))return {tree:[],truncated:false};
+    if(p.includes('/issues?'))return [];
+    throw Error(p);
+  });
+  assert.equal(data.connected[0].errors,true);
+  assert.equal(data.connected[0].roots,undefined);
+});
