@@ -85,6 +85,58 @@ async function readCheckRuns(read, root, head) {
   return {head, complete: false, runs: []};
 }
 
+const commentPageSize = 100;
+const maxCommentPages = 20;
+const githubTimestamp = value => typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) &&
+  Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value.replace('Z', '.000Z');
+
+async function readIssueComments(read, root, liveRows) {
+  const issues = new Map(liveRows.map(row => [row.number, row]));
+  const counts = new Map();
+  const records = new Map();
+  try {
+    for (let page = 1; page <= maxCommentPages; page++) {
+      const batch = await read(`${root}/issues/comments?sort=created&direction=asc&per_page=${commentPageSize}&page=${page}`);
+      if (!Array.isArray(batch) || batch.length > commentPageSize) throw new Error('Invalid comment page');
+      for (const comment of batch) {
+        const id = comment?.id;
+        const number = Number(comment?.issue_url?.split('/').at(-1));
+        const issue = issues.get(number);
+        const actor = comment?.user?.login ?? null;
+        const created = comment?.created_at;
+        const updated = comment?.updated_at;
+        if (!issue || comment.issue_url.toLowerCase() !== `${API}${root}/issues/${number}`.toLowerCase() ||
+            !Number.isSafeInteger(id) || id < 1 || records.has(id) ||
+            (actor !== null && (typeof actor !== 'string' || !/^[a-z0-9-]{1,100}(?:\[bot\])?$/i.test(actor))) ||
+            !githubTimestamp(created) || !githubTimestamp(updated) || updated < created) {
+          throw new Error('Invalid comment record');
+        }
+        const type = issue.type === 'PR' ? 'pull' : 'issues';
+        const url = `https://github.com/${OWNER}/${REPO}/${type}/${number}#issuecomment-${id}`;
+        if (typeof comment.html_url !== 'string' || comment.html_url.toLowerCase() !== url.toLowerCase()) {
+          throw new Error('Invalid comment link');
+        }
+        records.set(id, {id, number, actor, created, updated, url});
+        counts.set(number, (counts.get(number) ?? 0) + 1);
+      }
+      if (batch.length < commentPageSize) {
+        // A separate issue read lets us detect omissions and some concurrent changes.
+        if (liveRows.some(row => row.comments !== (counts.get(row.number) ?? 0))) {
+          throw new Error('Issue comment counts changed or are unavailable');
+        }
+        const comments = [...records.values()].sort((a, b) =>
+          (a.created < b.created ? -1 : a.created > b.created ? 1 : 0) || a.id - b.id);
+        return {complete: true, comments};
+      }
+    }
+  } catch {
+    // A failed or inconsistent collection cannot establish current comment coverage.
+  }
+  return {complete: false, comments: []};
+}
+
 export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
   const old=JSON.parse(match[2]);const root=`/repos/${OWNER}/${REPO}`;
@@ -112,10 +164,11 @@ export async function refresh(html, read=get) {
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
   const checkRuns=await readCheckRuns(read,root,head);
+  const issueComments=await readIssueComments(read,root,liveRows);
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
   // Critical path requirements are manually owned; never promote status from API state alone.
-  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
+  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
 async function main(){const path=resolve(process.argv[2]??'docs/operations/portfolio-control-center.html');const html=await readFile(path,'utf8');const data=await refresh(html);const temp=path+'.refresh.tmp';await writeFile(temp,replaceSnapshot(html,data),{flag:'wx'});await rename(temp,path);console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x=>x.errors).length} connected inventories partial/unverified.`);}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{console.error(e.message);process.exitCode=1});
