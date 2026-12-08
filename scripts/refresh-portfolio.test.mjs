@@ -535,3 +535,20 @@ test('timeline bounds record and page reads and never requests noncanonical rows
   }
   assert.deepEqual(data.issueTimelines.at(-1), {number: 101, status: 'partial', events: []});
 });
+
+test('refresh rejects a repository that becomes private with unchanged branch head', async () => {
+  let visibilityReads = 0;
+  const read = async path => {
+    if (path.endsWith('/atlantis-ai-enhanced')) {
+      visibilityReads++;
+      return {visibility: visibilityReads === 1 ? 'public' : 'private'};
+    }
+    if (path.includes('/branches/')) return {commit: {sha: 'a'.repeat(40)}};
+    if (path.includes('/git/trees/')) return {tree: [], truncated: false};
+    if (path.includes('/issues?')) return [];
+    if (path.includes('/check-runs?')) return {total_count: 0, check_runs: []};
+    throw Error(path);
+  };
+  await assert.rejects(refresh(html, read), /non-public canonical repository/);
+  assert.equal(visibilityReads, 2);
+});

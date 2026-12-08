@@ -277,6 +277,10 @@ export async function refresh(html, read=get) {
   const issueTimelines=await readIssueTimelines(read,root,liveRows);
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
+  const finalCanonical = await read(root);
+  if (finalCanonical.visibility !== 'public' || finalCanonical.private) {
+    throw new Error('Refusing to export non-public canonical repository');
+  }
   // Critical path requirements are manually owned; never promote status from API state alone.
   return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,issueTimelines,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
