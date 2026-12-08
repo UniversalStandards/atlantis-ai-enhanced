@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
 import {paginate,replaceSnapshot,reconcileGroups,toRecord,refresh} from './refresh-portfolio.mjs';
 const record=n=>({number:n,title:'Task '+n,state:'open',html_url:'https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/'+n,user:{login:'example'},body:'</script><script>bad</script>'});
 const html=replaceSnapshot('<script type="application/json" id="data">{}</script>',{rows:[toRecord(record(1),true)],groups:[['old',[1]]],connected:[],critical:[]});
@@ -284,4 +286,144 @@ test('comment pagination stops at the bound and withholds the incomplete collect
   }));
   assert.equal(pages, 20);
   assert.deepEqual(data.issueComments, {complete: false, comments: []});
+});
+
+const reviewPull = number => ({
+  ...record(number),
+  html_url: 'https://github.com/' + commentRepo + '/pull/' + number,
+  pull_request: {},
+  comments: 0
+});
+const submittedReview = (id, number = 2) => ({
+  id,
+  html_url: reviewPull(number).html_url + '#pullrequestreview-' + id,
+  user: {login: 'reviewer[bot]', email: 'hidden@example.test'},
+  submitted_at: id === 101 ? '2026-11-30T10:00:00Z' : '2026-12-01T10:00:00Z',
+  state: 'COMMENTED',
+  body: 'Excluded review text'
+});
+const withOldReviews = replaceSnapshot(html, {
+  rows: [toRecord(reviewPull(9), true)], groups: [], connected: [],
+  pullReviews: [{number: 9, status: 'complete', reviews: [{id: 999, actor: 'Stale reviewer'}]}]
+});
+const readForReviews = (issues, readReviews) => async path => {
+  if (path.includes('/issues?')) return issues;
+  return readForChecks(p => p.includes('/check-runs?')
+    ? {total_count: 0, check_runs: []}
+    : readReviews(p))(path);
+};
+
+test('submitted reviews use canonical pull endpoints and export only chronological metadata', async () => {
+  const paths = [];
+  const data = await refresh(withOldReviews, readForReviews([record(1), reviewPull(2), reviewPull(3)], path => {
+    paths.push(path);
+    if (path.includes('/pulls/3/')) return [{...submittedReview(102, 3), state: 'PENDING', submitted_at: null}];
+    return path.endsWith('page=1')
+      ? Array.from({length: 100}, (_, i) => submittedReview(100 - i))
+      : [{...submittedReview(101), user: null, state: 'APPROVED'}];
+  }));
+  const root = '/repos/' + commentRepo + '/pulls/';
+  assert.deepEqual(paths, [root + '3/reviews?per_page=100&page=1',
+    root + '2/reviews?per_page=100&page=1', root + '2/reviews?per_page=100&page=2']);
+  const [populated, empty] = data.pullReviews;
+  assert.equal(populated.number, 2);
+  assert.equal(populated.status, 'complete');
+  assert.equal(populated.reviews.length, 101);
+  assert.deepEqual(populated.reviews.slice(0, 3).map(review => review.id), [101, 1, 2]);
+  assert.deepEqual(populated.reviews[0], {
+    id: 101, actor: null, state: 'APPROVED', submitted: '2026-11-30T10:00:00Z',
+    url: reviewPull(2).html_url + '#pullrequestreview-101'
+  });
+  assert.deepEqual(empty, {number: 3, status: 'complete', reviews: []});
+  assert.doesNotMatch(JSON.stringify(data), /Stale reviewer|Excluded review text|hidden@example/);
+});
+
+test('failed or untrusted review pages preserve only previously validated pages', async () => {
+  const invalidPages = [
+    () => { throw new Error('Unavailable endpoint'); },
+    () => ({unexpected: true}),
+    () => [submittedReview(101), submittedReview(1)],
+    () => [{...submittedReview(101), html_url: submittedReview(101, 4).html_url}],
+    () => [{...submittedReview(101), user: {login: '<script>'}}],
+    () => [{...submittedReview(101), submitted_at: '2026-11-31T10:00:00Z'}],
+    () => [{...submittedReview(101), state: 'PENDING'}]
+  ];
+  for (const badPage of invalidPages) {
+    const data = await refresh(withOldReviews, readForReviews([reviewPull(2), reviewPull(3)], path => {
+      if (path.includes('/pulls/3/') || path.endsWith('page=2')) return badPage();
+      return Array.from({length: 100}, (_, i) => submittedReview(i + 1));
+    }));
+    const [partial, unavailable] = data.pullReviews;
+    assert.equal(partial.status, 'partial');
+    assert.deepEqual(partial.reviews.map(review => review.id), Array.from({length: 100}, (_, i) => i + 1));
+    assert.deepEqual(unavailable, {number: 3, status: 'unavailable', reviews: []});
+  }
+});
+
+test('review collection bounds requests and keeps output stable across response order', async () => {
+  const calls = [];
+  const pulls = Array.from({length: 51}, (_, i) => reviewPull(i + 1));
+  const read = (issues, reversed) => readForReviews(issues, path => {
+    calls.push(path);
+    if (!path.includes('/pulls/51/')) return [];
+    const page = Number(new URL(path, 'https://api.github.com').searchParams.get('page'));
+    const records = Array.from({length: 100}, (_, i) => submittedReview((page - 1) * 100 + i + 1, 51));
+    return reversed ? records.reverse() : records;
+  });
+  const first = await refresh(withOldReviews, read(pulls, false));
+  assert.equal(calls.length, 54);
+  assert.ok(calls.every(path => !path.includes('/pulls/1/')));
+  assert.deepEqual(first.pullReviews[0], {number: 1, status: 'unavailable', reviews: []});
+  assert.equal(first.pullReviews.at(-1).status, 'partial');
+  assert.equal(first.pullReviews.at(-1).reviews.length, 500);
+  const second = await refresh(withOldReviews, read([...pulls].reverse(), true));
+  assert.equal(replaceSnapshot(withOldReviews, first), replaceSnapshot(withOldReviews, second));
+});
+
+test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
+  const template = readFileSync(new URL('../docs/operations/portfolio-control-center.html', import.meta.url), 'utf8');
+  const rows = [71, 72, 73].map(number => toRecord(reviewPull(number), true));
+  const url = reviewPull(71).html_url + '#pullrequestreview-1';
+  const snapshot = {
+    head: checkHead, rows, groups: [['Canonical', [71, 72, 73]]], critical: [], files: [], original: '',
+    connected: [{name: 'other', issues: [{
+      ...rows[0], url: 'https://github.com/UniversalStandards/other/pull/71'
+    }]}],
+    pullReviews: [
+      {number: 71, status: 'partial', reviews: [{actor: 'Canonical reviewer', url, state: 'DISMISSED', submitted: '2026-12-01T10:00:00Z'}]},
+      {number: 72, status: 'complete', reviews: []},
+      {number: 73, status: 'unavailable', reviews: []}
+    ]
+  };
+  function render(data) {
+    const page = replaceSnapshot(template, data);
+    const nodes = new Map();
+    const createNode = () => ({
+      dataset: {}, value: '', children: [],
+      append(child) { this.children.push(child); },
+      addEventListener() {},
+      get text() { return this.children.map(child => child.text).join(' ') + (this.textContent ?? ''); }
+    });
+    const document = {
+      getElementById(id) {
+        assert.ok(page.includes('id="' + id + '"'));
+        if (!nodes.has(id)) nodes.set(id, createNode());
+        return nodes.get(id);
+      },
+      createElement: createNode,
+      querySelectorAll: () => []
+    };
+    document.getElementById('data').textContent = page.match(/id="data">([\s\S]*?)<\/script>/)[1];
+    runInNewContext(page.match(/<\/script><script>([\s\S]*?)<\/script>/)[1], {document});
+    return nodes;
+  }
+  const active = render(snapshot);
+  assert.match(active.get('review-coverage').text, /1 of 3 pull requests/);
+  assert.match(active.get('groups').text, /Partial review history/);
+  assert.match(active.get('groups').text, /Canonical reviewer.*DISMISSED/);
+  assert.match(active.get('groups').text, /GitHub returned no submitted reviews/);
+  assert.match(active.get('groups').text, /Review metadata unavailable/);
+  assert.doesNotMatch(active.get('connected').text, /Canonical reviewer|Submitted GitHub reviews/);
+  const legacy = render({...snapshot, pullReviews: undefined});
+  assert.match(legacy.get('review-coverage').text, /unavailable for this snapshot/);
 });

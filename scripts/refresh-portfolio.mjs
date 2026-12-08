@@ -87,6 +87,8 @@ async function readCheckRuns(read, root, head) {
 
 const commentPageSize = 100;
 const maxCommentPages = 20;
+const githubLogin = value => value === null ||
+  (typeof value === 'string' && /^[a-z0-9-]{1,100}(?:\[bot\])?$/i.test(value));
 const githubTimestamp = value => typeof value === 'string' &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) &&
   Number.isFinite(Date.parse(value)) &&
@@ -109,7 +111,7 @@ async function readIssueComments(read, root, liveRows) {
         const updated = comment?.updated_at;
         if (!issue || comment.issue_url.toLowerCase() !== `${API}${root}/issues/${number}`.toLowerCase() ||
             !Number.isSafeInteger(id) || id < 1 || records.has(id) ||
-            (actor !== null && (typeof actor !== 'string' || !/^[a-z0-9-]{1,100}(?:\[bot\])?$/i.test(actor))) ||
+            !githubLogin(actor) ||
             !githubTimestamp(created) || !githubTimestamp(updated) || updated < created) {
           throw new Error('Invalid comment record');
         }
@@ -135,6 +137,57 @@ async function readIssueComments(read, root, liveRows) {
     // A failed or inconsistent collection cannot establish current comment coverage.
   }
   return {complete: false, comments: []};
+}
+
+const maxReviewPulls = 50;
+const maxReviewPages = 5;
+const reviewPageSize = 100;
+const submittedReviewStates = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']);
+
+async function readPullReviews(read, root, liveRows) {
+  const pulls = liveRows.filter(row => row.type === 'PR').sort((a, b) => b.number - a.number);
+  const coverage = [];
+  for (const {number, url} of pulls) {
+    const source = `https://github.com/${OWNER}/${REPO}/pull/${number}`;
+    if (coverage.length >= maxReviewPulls || number < 1 || url.toLowerCase() !== source.toLowerCase()) {
+      coverage.push({number, status: 'unavailable', reviews: []});
+      continue;
+    }
+    const reviews = [];
+    const ids = new Set();
+    let status = 'unavailable';
+    for (let page = 1; page <= maxReviewPages; page++) {
+      try {
+        const batch = await read(`${root}/pulls/${number}/reviews?per_page=${reviewPageSize}&page=${page}`);
+        if (!Array.isArray(batch) || batch.length > reviewPageSize) throw new Error('Invalid review page');
+        const verified = [];
+        for (const review of batch) {
+          if (review?.state === 'PENDING' && review.submitted_at == null) continue;
+          const id = review?.id;
+          const actor = review?.user?.login ?? null;
+          const submitted = review?.submitted_at;
+          const state = review?.state;
+          const url = `${source}#pullrequestreview-${id}`;
+          if (!Number.isSafeInteger(id) || id < 1 || ids.has(id) || !githubLogin(actor) ||
+              !githubTimestamp(submitted) || !submittedReviewStates.has(state) ||
+              typeof review.html_url !== 'string' || review.html_url.toLowerCase() !== url.toLowerCase()) {
+            throw new Error('Invalid submitted review');
+          }
+          ids.add(id);
+          verified.push({id, actor, submitted, state, url});
+        }
+        reviews.push(...verified);
+        status = batch.length < reviewPageSize ? 'complete' : 'partial';
+        if (status === 'complete') break;
+      } catch {
+        // Keep only metadata from earlier verified pages when this page fails.
+        break;
+      }
+    }
+    reviews.sort((a, b) => (a.submitted < b.submitted ? -1 : a.submitted > b.submitted ? 1 : 0) || a.id - b.id);
+    coverage.push({number, status, reviews});
+  }
+  return coverage.reverse();
 }
 
 export async function refresh(html, read=get) {
@@ -165,10 +218,11 @@ export async function refresh(html, read=get) {
   }
   const checkRuns=await readCheckRuns(read,root,head);
   const issueComments=await readIssueComments(read,root,liveRows);
+  const pullReviews=await readPullReviews(read,root,liveRows);
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
   // Critical path requirements are manually owned; never promote status from API state alone.
-  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
+  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
 async function main(){const path=resolve(process.argv[2]??'docs/operations/portfolio-control-center.html');const html=await readFile(path,'utf8');const data=await refresh(html);const temp=path+'.refresh.tmp';await writeFile(temp,replaceSnapshot(html,data),{flag:'wx'});await rename(temp,path);console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x=>x.errors).length} connected inventories partial/unverified.`);}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{console.error(e.message);process.exitCode=1});
