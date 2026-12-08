@@ -46,6 +46,45 @@ async function get(path) {
   return response.json();
 }
 const validTreeEntry=x=>!!x&&typeof x.path==='string'&&x.path.length>0&&['blob','tree','commit'].includes(x.type);
+
+async function readCheckRuns(read, root, head) {
+  const runs = new Map();
+  let expected;
+  try {
+    for (let page = 1; page <= 1000; page++) {
+      const path = `${root}/commits/${head}/check-runs?filter=latest&per_page=100&page=${page}`;
+      const {total_count: count, check_runs: batch} = await read(path);
+      if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(batch) ||
+          (expected !== undefined && count !== expected) ||
+          batch.length !== Math.min(100, count - runs.size)) {
+        throw new Error('Incomplete check runs');
+      }
+      expected = count;
+      for (const run of batch) {
+        if (run?.head_sha !== head || !Number.isSafeInteger(run.id) || run.id < 1 ||
+            runs.has(run.id) || typeof run.name !== 'string' ||
+            typeof run.status !== 'string' ||
+            (run.conclusion !== null && typeof run.conclusion !== 'string')) {
+          throw new Error('Invalid check run');
+        }
+        runs.set(run.id, {
+          id: run.id,
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion,
+          url: `https://github.com/${OWNER}/${REPO}/runs/${run.id}`
+        });
+      }
+      if (runs.size === expected) {
+        return {head, complete: true, runs: [...runs.values()].sort((a, b) => a.id - b.id)};
+      }
+    }
+  } catch {
+    // A failed read must never present an old or partial set as current evidence.
+  }
+  return {head, complete: false, runs: []};
+}
+
 export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
   const old=JSON.parse(match[2]);const root=`/repos/${OWNER}/${REPO}`;
@@ -66,10 +105,11 @@ export async function refresh(html, read=get) {
       connected.push({name:r.name,issues,issuePageFull:false,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
+  const checkRuns=await readCheckRuns(read,root,head);
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
   // Critical path requirements are manually owned; never promote status from API state alone.
-  return {...old,date:new Date().toISOString().slice(0,10),head,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
+  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
 async function main(){const path=resolve(process.argv[2]??'docs/operations/portfolio-control-center.html');const html=await readFile(path,'utf8');const data=await refresh(html);const temp=path+'.refresh.tmp';await writeFile(temp,replaceSnapshot(html,data),{flag:'wx'});await rename(temp,path);console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x=>x.errors).length} connected inventories partial/unverified.`);}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{console.error(e.message);process.exitCode=1});

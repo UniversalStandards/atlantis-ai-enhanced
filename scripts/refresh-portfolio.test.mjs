@@ -71,3 +71,61 @@ test('invalid canonical entry type and empty connected paths are never accepted'
   });
   assert.equal(data.connected[0].errors,true);
 });
+
+const checkHead = 'b'.repeat(40);
+const checkRun = id => ({
+  id, head_sha: checkHead, name: 'Check ' + id, status: 'completed',
+  conclusion: 'success', details_url: 'https://internal.example/sensitive', output: {text: 'sensitive'}
+});
+const withOldChecks = replaceSnapshot(html, {
+  rows: [], groups: [], connected: [], critical: [],
+  checkRuns: {head: 'a'.repeat(40), complete: true, runs: [{name: 'Old check'}]}
+});
+const readForChecks = readChecks => async path => {
+  if (path.endsWith('/atlantis-ai-enhanced')) return {visibility: 'public', private: false};
+  if (path.includes('/branches/')) return {commit: {sha: checkHead}};
+  if (path.includes('/git/trees/')) return {tree: [], truncated: false};
+  if (path.includes('/issues?')) return [];
+  return readChecks(path);
+};
+
+test('collects latest check runs for the exact sprint commit across pages', async () => {
+  const paths = [];
+  const data = await refresh(withOldChecks, readForChecks(async path => {
+    paths.push(path);
+    const page = new URL(path, 'https://api.github.com').searchParams.get('page');
+    return {
+      total_count: 101,
+      check_runs: page === '1' ? Array.from({length: 100}, (_, i) => checkRun(101 - i)) : [checkRun(1)]
+    };
+  }));
+  const endpoint = '/repos/UniversalStandards/atlantis-ai-enhanced/commits/' + checkHead + '/check-runs';
+  assert.deepEqual(paths, [1, 2].map(page => endpoint + '?filter=latest&per_page=100&page=' + page));
+  assert.equal(data.checkRuns.head, data.head);
+  assert.equal(data.checkRuns.complete, true);
+  assert.equal(data.checkRuns.runs.length, 101);
+  assert.deepEqual(data.checkRuns.runs[0], {
+    id: 1, name: 'Check 1', status: 'completed', conclusion: 'success',
+    url: 'https://github.com/UniversalStandards/atlantis-ai-enhanced/runs/1'
+  });
+});
+
+test('distinguishes zero check runs from an unavailable or invalid read', async () => {
+  const empty = await refresh(withOldChecks, readForChecks(async () => ({total_count: 0, check_runs: []})));
+  assert.deepEqual(empty.checkRuns, {head: checkHead, complete: true, runs: []});
+
+  const badReads = [
+    async () => { throw new Error('GitHub read failed: HTTP 403'); },
+    async () => ({total_count: 2, check_runs: [checkRun(1)]}),
+    async () => ({total_count: 1, check_runs: [{...checkRun(1), head_sha: 'a'.repeat(40)}]}),
+    async () => ({total_count: 2, check_runs: [checkRun(1), checkRun(1)]}),
+    async path => {
+      if (path.endsWith('page=2')) throw new Error('GitHub read failed: HTTP 502');
+      return {total_count: 101, check_runs: Array.from({length: 100}, (_, i) => checkRun(i + 1))};
+    }
+  ];
+  for (const readChecks of badReads) {
+    const data = await refresh(withOldChecks, readForChecks(readChecks));
+    assert.deepEqual(data.checkRuns, {head: checkHead, complete: false, runs: []});
+  }
+});
