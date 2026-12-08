@@ -310,7 +310,7 @@ const readForReviews = (issues, readReviews) => async path => {
   if (path.includes('/issues?')) return issues;
   return readForChecks(p => p.includes('/check-runs?')
     ? {total_count: 0, check_runs: []}
-    : readReviews(p))(path);
+    : p.includes('/timeline?') ? [] : readReviews(p))(path);
 };
 
 test('submitted reviews use canonical pull endpoints and export only chronological metadata', async () => {
@@ -389,6 +389,11 @@ test('dashboard renders review coverage and keeps matching external pull numbers
     connected: [{name: 'other', issues: [{
       ...rows[0], url: 'https://github.com/UniversalStandards/other/pull/71'
     }]}],
+    issueTimelines: [
+      {number: 71, status: 'partial', events: [{id: 101, actor: 'Canonical actor', created: '2026-12-01T10:00:00Z', event: 'review_requested'}]},
+      {number: 72, status: 'complete', events: []},
+      {number: 73, status: 'unavailable', events: []}
+    ],
     pullReviews: [
       {number: 71, status: 'partial', reviews: [{actor: 'Canonical reviewer', url, state: 'DISMISSED', submitted: '2026-12-01T10:00:00Z'}]},
       {number: 72, status: 'complete', reviews: []},
@@ -424,6 +429,104 @@ test('dashboard renders review coverage and keeps matching external pull numbers
   assert.match(active.get('groups').text, /GitHub returned no submitted reviews/);
   assert.match(active.get('groups').text, /Review metadata unavailable/);
   assert.doesNotMatch(active.get('connected').text, /Canonical reviewer|Submitted GitHub reviews/);
-  const legacy = render({...snapshot, pullReviews: undefined});
+  assert.match(active.get('timeline-coverage').text, /1 of 3 records/);
+  const group = active.get('groups');
+  assert.match(group.text, /Partial lifecycle history/);
+  assert.match(group.text, /review requested/);
+  assert.match(group.text, /Canonical actor/);
+  assert.match(group.text, /GitHub returned no lifecycle events in the selected categories/);
+  assert.match(group.text, /Lifecycle metadata unavailable/);
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  assert.ok(descendants(group).some(node => node.href === reviewPull(71).html_url + '#event-101'));
+  assert.doesNotMatch(active.get('connected').text, /Canonical actor|GitHub lifecycle events/);
+  const legacy = render({...snapshot, pullReviews: undefined, issueTimelines: undefined});
+  assert.match(legacy.get('timeline-coverage').text, /unavailable for this snapshot/);
   assert.match(legacy.get('review-coverage').text, /unavailable for this snapshot/);
+});
+
+
+const lifecycleEvent = (id, event = 'closed') => ({
+  id,
+  event,
+  url: 'https://api.github.com/repos/' + commentRepo + '/issues/events/' + id,
+  html_url: 'https://github.com/other/private/issues/1',
+  created_at: id === 101 ? '2026-11-30T10:00:00Z' : '2026-12-01T10:00:00Z',
+  actor: {login: 'service[bot]', email: 'private-timeline@example.test'},
+  subject: {body: 'Sensitive raw timeline'}
+});
+const oldTimeline = replaceSnapshot(html, {
+  rows: [toRecord(record(9), true)], groups: [], connected: [],
+  issueTimelines: [{number: 9, status: 'complete', events: [{actor: 'Stale timeline actor'}]}]
+});
+const readForTimelines = (rows, timeline) => path => {
+  if (path.includes('/timeline?')) return timeline(path);
+  return readForReviews(rows, () => [])(path);
+};
+
+test('canonical issue and PR timeline reads project only allowlisted chronological metadata', async () => {
+  const calls = [];
+  const untrusted = {event: 'cross-referenced', source: {issue: {body: 'Sensitive raw timeline'}}};
+  const data = await refresh(oldTimeline, readForTimelines([record(1), reviewPull(2)], path => {
+    calls.push(path);
+    if (path.includes('/issues/2/')) return [untrusted, {event: 'reviewed', body: 'Sensitive raw timeline'}];
+    if (path.endsWith('page=2')) return [{...lifecycleEvent(101, 'reopened'), actor: null}];
+    return [untrusted, ...Array.from({length: 99}, (_, i) => lifecycleEvent(99 - i))];
+  }));
+  const endpoint = '/repos/' + commentRepo + '/issues/';
+  assert.deepEqual(calls, [
+    endpoint + '2/timeline?per_page=100&page=1', endpoint + '1/timeline?per_page=100&page=1',
+    endpoint + '1/timeline?per_page=100&page=2'
+  ]);
+  const [populated, empty] = data.issueTimelines;
+  assert.equal(populated.status, 'complete');
+  assert.deepEqual(populated.events.map(event => event.id), [101, ...Array.from({length: 99}, (_, i) => i + 1)]);
+  assert.deepEqual(populated.events[0], {id: 101, event: 'reopened', actor: null, created: '2026-11-30T10:00:00Z'});
+  assert.equal(populated.events[1].actor, 'service[bot]');
+  assert.deepEqual(empty, {number: 2, status: 'complete', events: []});
+  assert.doesNotMatch(JSON.stringify(data), /Sensitive raw timeline|private-timeline@example|other\/private|Stale timeline actor/);
+});
+
+test('timeline failures distinguish unavailable from partial without publishing a rejected page', async () => {
+  const badPages = [
+    () => { throw Error('HTTP 403'); },
+    () => ({unexpected: true}),
+    () => [lifecycleEvent(102), lifecycleEvent(1)],
+    () => [lifecycleEvent(102), {...lifecycleEvent(103), url: 'https://api.github.com/repos/other/repo/issues/events/103'}],
+    () => [lifecycleEvent(102), {...lifecycleEvent(103), actor: {login: '<b>'}}],
+    () => [lifecycleEvent(102), {...lifecycleEvent(103), created_at: '2026-11-31T10:00:00Z'}]
+  ];
+  for (const badPage of badPages) {
+    const data = await refresh(oldTimeline, readForTimelines([record(1), record(2)], path => {
+      if (path.includes('/issues/2/')) throw Error('HTTP 403');
+      if (path.endsWith('page=2')) return badPage();
+      return Array.from({length: 100}, (_, i) => lifecycleEvent(i + 1));
+    }));
+    const [partial, unavailable] = data.issueTimelines;
+    assert.equal(partial.status, 'partial');
+    assert.deepEqual(partial.events.map(event => event.id), Array.from({length: 100}, (_, i) => i + 1));
+    assert.deepEqual(unavailable, {number: 2, status: 'unavailable', events: []});
+    assert.equal(data.issueTimelines.some(entry => entry.number === 9), false);
+  }
+});
+
+test('timeline bounds record and page reads and never requests noncanonical rows', async () => {
+  const calls = [];
+  const rows = Array.from({length: 101}, (_, i) => record(i + 1));
+  rows[99].html_url = 'https://github.com/other/repo/issues/100';
+  const data = await refresh(oldTimeline, path => {
+    if (path.includes('/issues?')) return path.endsWith('page=1') ? rows.slice(0, 100) : rows.slice(100);
+    return readForTimelines(rows, path => {
+      calls.push(path);
+      if (!path.includes('/issues/101/')) return [];
+      // Out-of-scope events still consume the page budget.
+      return Array.from({length: 100}, () => ({event: 'commented'}));
+    })(path);
+  });
+  assert.equal(calls.length, 103);
+  assert.ok(calls.every(path => !/\/issues\/(1|100)\/timeline/.test(path)));
+  for (const number of [1, 100]) {
+    assert.deepEqual(data.issueTimelines.find(entry => entry.number === number),
+      {number, status: 'unavailable', events: []});
+  }
+  assert.deepEqual(data.issueTimelines.at(-1), {number: 101, status: 'partial', events: []});
 });

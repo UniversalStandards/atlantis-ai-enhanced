@@ -190,6 +190,61 @@ async function readPullReviews(read, root, liveRows) {
   return coverage.reverse();
 }
 
+const maxTimelineRows = 100;
+const maxTimelinePages = 5;
+const timelinePageSize = 100;
+const lifecycleEvents = new Set([
+  'closed', 'reopened', 'merged', 'assigned', 'unassigned', 'labeled', 'unlabeled',
+  'milestoned', 'demilestoned', 'renamed', 'locked', 'unlocked',
+  'converted_to_draft', 'ready_for_review', 'review_requested', 'review_request_removed'
+]);
+
+async function readIssueTimelines(read, root, liveRows) {
+  const coverage = [];
+  const recent = [...liveRows].sort((a, b) => b.number - a.number);
+  for (const {number, type, url} of recent) {
+    const source = `https://github.com/${OWNER}/${REPO}/${type === 'PR' ? 'pull' : 'issues'}/${number}`;
+    if (coverage.length >= maxTimelineRows || number < 1 || url.toLowerCase() !== source.toLowerCase()) {
+      coverage.push({number, status: 'unavailable', events: []});
+      continue;
+    }
+    const events = [];
+    const seen = new Set();
+    let status = 'unavailable';
+    for (let page = 1; page <= maxTimelinePages; page++) {
+      try {
+        const path = `${root}/issues/${number}/timeline?per_page=${timelinePageSize}&page=${page}`;
+        const batch = await read(path);
+        if (!Array.isArray(batch) || batch.length > timelinePageSize) throw new Error('Invalid timeline page');
+        const verified = [];
+        for (const item of batch) {
+          if (typeof item?.event !== 'string') throw new Error('Invalid timeline item');
+          if (!lifecycleEvents.has(item.event)) continue;
+          const {id, event, created_at: created} = item;
+          const actor = item.actor?.login ?? null;
+          const eventSource = `${API}${root}/issues/events/${id}`;
+          if (!Number.isSafeInteger(id) || id < 1 || seen.has(id) ||
+              !githubLogin(actor) || !githubTimestamp(created) ||
+              typeof item.url !== 'string' || item.url.toLowerCase() !== eventSource.toLowerCase()) {
+            throw new Error('Invalid lifecycle event');
+          }
+          seen.add(id);
+          verified.push({id, event, created, actor});
+        }
+        events.push(...verified);
+        status = batch.length < timelinePageSize ? 'complete' : 'partial';
+        if (status === 'complete') break;
+      } catch {
+        // Keep the previously verified pages and mark this read incomplete.
+        break;
+      }
+    }
+    events.sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : 0) || a.id - b.id);
+    coverage.push({number, status, events});
+  }
+  return coverage.reverse();
+}
+
 export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
   const old=JSON.parse(match[2]);const root=`/repos/${OWNER}/${REPO}`;
@@ -219,10 +274,11 @@ export async function refresh(html, read=get) {
   const checkRuns=await readCheckRuns(read,root,head);
   const issueComments=await readIssueComments(read,root,liveRows);
   const pullReviews=await readPullReviews(read,root,liveRows);
+  const issueTimelines=await readIssueTimelines(read,root,liveRows);
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
   // Critical path requirements are manually owned; never promote status from API state alone.
-  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
+  return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,issueTimelines,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
 async function main(){const path=resolve(process.argv[2]??'docs/operations/portfolio-control-center.html');const html=await readFile(path,'utf8');const data=await refresh(html);const temp=path+'.refresh.tmp';await writeFile(temp,replaceSnapshot(html,data),{flag:'wx'});await rename(temp,path);console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x=>x.errors).length} connected inventories partial/unverified.`);}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{console.error(e.message);process.exitCode=1});
