@@ -42,6 +42,34 @@ test('issue pagination order does not change the serialized snapshot', async () 
   assert.equal(replaceSnapshot(previous, first), replaceSnapshot(previous, second));
 });
 
+test('assignee and tree response order does not change the serialized snapshot', async () => {
+  const previous = replaceSnapshot(html, {
+    rows: [], groups: [], connected: [{name: 'related'}], critical: []
+  });
+  const tree = [
+    {type: 'blob', path: 'z.md'},
+    {type: 'tree', path: 'docs'},
+    {type: 'blob', path: 'docs/guide.md'},
+    {type: 'blob', path: 'README.md'}
+  ];
+  const read = (logins, entries) => async path => {
+    if (path.endsWith('/related')) return {visibility: 'public', default_branch: 'main'};
+    if (path.includes('/issues?')) {
+      return [{...record(1), assignees: logins.map(login => ({login}))}];
+    }
+    if (path.includes('/git/trees/')) return {sha: checkHead, tree: entries, truncated: false};
+    return readForChecks(async () => ({total_count: 0, check_runs: []}))(path);
+  };
+  const logins = ['zoe', 'Alex', 'ada'];
+  const first = await refresh(previous, read(logins, tree));
+  const second = await refresh(previous, read([...logins].reverse(), [...tree].reverse()));
+  assert.deepEqual(first.rows[0].assigned, ['Alex', 'ada', 'zoe']);
+  assert.deepEqual(first.connected[0].issues[0].assigned, ['Alex', 'ada', 'zoe']);
+  assert.deepEqual(first.files, ['README.md', 'docs/guide.md', 'z.md']);
+  assert.deepEqual(first.connected[0].roots, ['README.md', 'docs', 'z.md']);
+  assert.equal(first.connected[0].entries, 4);
+  assert.equal(replaceSnapshot(previous, first), replaceSnapshot(previous, second));
+});
 
 test('canonical head movement aborts snapshot',async()=>{
   let reads=0;
