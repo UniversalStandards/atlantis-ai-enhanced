@@ -8,6 +8,8 @@ const REF = 'sprint/7-day-operational-alpha';
 const API = 'https://api.github.com';
 const token = process.env.GITHUB_TOKEN;
 const marker = /(<script type="application\/json" id="data">)([\s\S]*?)(<\/script>)/;
+const historicalNotice = 'Historical record absent on refresh; last-known state only, not current acceptance';
+const sourceSeparator = ' · ';
 
 export function toRecord(x, full = false) {
   if (!Number.isSafeInteger(x.number) || typeof x.title !== 'string' || !/^https:\/\/github\.com\//.test(x.html_url ?? '')) throw new Error('Invalid issue record');
@@ -94,7 +96,12 @@ export async function refresh(html, read=get) {
   const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete canonical tree');
   const liveRows=(await paginate(read,`${root}/issues?state=all`)).map(r=>toRecord(r,true));
   const liveIds=new Set(liveRows.map(r=>r.number));
-  const rows=[...liveRows,...old.rows.filter(r=>!liveIds.has(r.number)).map(r=>({...r,source:[r.source,'Historical record absent on refresh; last-known state only, not current acceptance'].filter(Boolean).join(' · ')}))];
+  const historicalRows = old.rows.filter(row => !liveIds.has(row.number)).map(row => {
+    const sources = row.source ? row.source.split(sourceSeparator) : [];
+    const source = [...sources.filter(value => value !== historicalNotice), historicalNotice].join(sourceSeparator);
+    return {...row, source};
+  });
+  const rows = [...liveRows, ...historicalRows];
   const connected=[];
   for(const r of old.connected) {
     const p=`/repos/${OWNER}/${encodeURIComponent(r.name)}`;
