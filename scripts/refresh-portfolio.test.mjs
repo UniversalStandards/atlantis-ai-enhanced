@@ -650,3 +650,14 @@ for (const outcome of ['private', 'read failure']) {
     assert.doesNotMatch(replaceSnapshot(snapshot, data), /synthetic-private-/);
   });
 }
+
+test('rendered close and reopen events preserve chronological source links after refresh', async () => {
+  const closed = lifecycleEvent(101, 'closed');
+  const reopened = lifecycleEvent(102, 'reopened');
+  const data = await refresh(oldTimeline, readForTimelines([record(3), reviewPull(39)], path => path.includes("/issues/39/") ? [reopened, closed] : []));
+  const nodes = renderDashboard({...data, critical: [], original: ''});
+  const group = nodes.get('groups');
+  const links = descendants(group).map(node => node.href).filter(url => url?.includes('/issues/events/'));
+  assert.deepEqual(links, [closed.url, reopened.url]);
+  assert.match(group.text, /closed.*reopened/s);
+});
