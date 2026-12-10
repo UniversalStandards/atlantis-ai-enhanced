@@ -10,6 +10,8 @@ const token = process.env.GITHUB_TOKEN;
 const marker = /(<script type="application\/json" id="data">)([\s\S]*?)(<\/script>)/;
 const historicalNotice = 'Historical record absent on refresh; last-known state only, not current acceptance';
 const sourceSeparator = ' · ';
+const repositoryPath = name => `/repos/${OWNER}/${encodeURIComponent(name)}`;
+const isPublicRepository = meta => meta?.visibility === 'public' && !meta.private;
 
 export function toRecord(x, full = false) {
   if (!Number.isSafeInteger(x.number) || typeof x.title !== 'string' || !/^https:\/\/github\.com\//.test(x.html_url ?? '')) throw new Error('Invalid issue record');
@@ -247,8 +249,8 @@ async function readIssueTimelines(read, root, liveRows) {
 
 export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
-  const old=JSON.parse(match[2]);const root=`/repos/${OWNER}/${REPO}`;
-  const canonical=await read(root);if(canonical.visibility!=='public'||canonical.private)throw new Error('Refusing to export non-public canonical repository');
+  const old=JSON.parse(match[2]);const root=repositoryPath(REPO);
+  const canonical=await read(root);if(!isPublicRepository(canonical))throw new Error('Refusing to export non-public canonical repository');
   const branch=await read(`${root}/branches/${encodeURIComponent(REF)}`);const head=branch.commit?.sha;
   if(!/^[0-9a-f]{40}$/i.test(head??''))throw new Error('Cannot establish exact canonical head');
   const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete canonical tree');
@@ -262,9 +264,9 @@ export async function refresh(html, read=get) {
   const rows = [...liveRows, ...historicalRows].sort((a, b) => a.number - b.number);
   const connected=[];
   for(const r of old.connected) {
-    const p=`/repos/${OWNER}/${encodeURIComponent(r.name)}`;
+    const p=repositoryPath(r.name);
     try {
-      const meta=await read(p);if(meta.visibility!=='public'||meta.private) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
+      const meta=await read(p);if(!isPublicRepository(meta)) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
       const issues = (await paginate(read, `${p}/issues?state=all`))
         .map(x => toRecord(x)).sort((a, b) => b.number - a.number);
       let inventory={};try{const t=await read(`${p}/git/trees/${encodeURIComponent(meta.default_branch)}?recursive=1`);if(t.truncated!==false||!Array.isArray(t.tree)||!(/^[0-9a-f]{40}$/i.test(t.sha??''))||t.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete connected tree');inventory={sha:t.sha,entries:t.tree.length,roots:t.tree.filter(x=>!x.path.includes('/')).map(x=>x.path).sort(),errors:false};}catch{inventory={errors:true};}
@@ -275,10 +277,20 @@ export async function refresh(html, read=get) {
   const issueComments=await readIssueComments(read,root,liveRows);
   const pullReviews=await readPullReviews(read,root,liveRows);
   const issueTimelines=await readIssueTimelines(read,root,liveRows);
+  for (const [index, {name, issues}] of connected.entries()) {
+    if (issues === null) continue;
+    let reason;
+    try {
+      if (!isPublicRepository(await read(repositoryPath(name)))) reason = 'Not a public repository';
+    } catch {
+      reason = 'Not verified in this refresh';
+    }
+    if (reason) connected[index] = {name, errors: true, issues: null, reason};
+  }
   const finalBranch=await read(`${root}/branches/${encodeURIComponent(REF)}`);
   if(finalBranch.commit?.sha!==head)throw new Error('Canonical head changed during refresh; retry snapshot');
   const finalCanonical = await read(root);
-  if (finalCanonical.visibility !== 'public' || finalCanonical.private) {
+  if (!isPublicRepository(finalCanonical)) {
     throw new Error('Refusing to export non-public canonical repository');
   }
   // Critical path requirements are manually owned; never promote status from API state alone.
