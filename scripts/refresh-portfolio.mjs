@@ -8,8 +8,6 @@ const REF = 'sprint/7-day-operational-alpha';
 const API = 'https://api.github.com';
 const token = process.env.GITHUB_TOKEN;
 const marker = /(<script type="application\/json" id="data">)([\s\S]*?)(<\/script>)/;
-const historicalNotice = 'Historical record absent on refresh; last-known state only, not current acceptance';
-const sourceSeparator = ' · ';
 const repositoryPath = name => `/repos/${OWNER}/${encodeURIComponent(name)}`;
 const isPublicRepository = meta => meta?.visibility === 'public' && !meta.private;
 
@@ -256,11 +254,9 @@ export async function refresh(html, read=get) {
   const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete canonical tree');
   const liveRows=(await paginate(read,`${root}/issues?state=all`)).map(r=>toRecord(r,true));
   const liveIds=new Set(liveRows.map(r=>r.number));
-  const historicalRows = old.rows.filter(row => !liveIds.has(row.number)).map(row => {
-    const sources = row.source ? row.source.split(sourceSeparator) : [];
-    const source = [...sources.filter(value => value !== historicalNotice), historicalNotice].join(sourceSeparator);
-    return {...row, source};
-  });
+  const historicalRows = old.rows
+    .filter(row => Number.isSafeInteger(row.number) && row.number > 0 && !liveIds.has(row.number))
+    .map(({number}) => ({number, unavailable: true}));
   const rows = [...liveRows, ...historicalRows].sort((a, b) => a.number - b.number);
   const connected=[];
   for(const r of old.connected) {
