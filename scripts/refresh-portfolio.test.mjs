@@ -552,3 +552,31 @@ test('refresh rejects a repository that becomes private with unchanged branch he
   await assert.rejects(refresh(html, read), /non-public canonical repository/);
   assert.equal(visibilityReads, 2);
 });
+
+for (const outcome of ['private', 'read failure']) {
+  test(`connected inventory is withheld after final visibility check: ${outcome}`, async () => {
+    let visibilityReads = 0;
+    const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related'}]});
+    const data = await refresh(snapshot, async path => {
+      if (path.endsWith('/related')) {
+        visibilityReads++;
+        if (visibilityReads === 1) return {visibility: 'public', default_branch: 'main'};
+        if (outcome === 'read failure') throw Error('synthetic-private-error');
+        return {visibility: 'private'};
+      }
+      if (path.endsWith('/atlantis-ai-enhanced')) return {visibility: 'public'};
+      if (path.includes('/branches/')) return {commit: {sha: 'a'.repeat(40)}};
+      if (path.includes('/related/git/trees/')) return {
+        sha: 'b'.repeat(40), truncated: false, tree: [{path: 'synthetic-private-file', type: 'blob'}]
+      };
+      if (path.includes('/git/trees/')) return {truncated: false, tree: []};
+      if (path.includes('/related/issues?')) return [{...record(1), title: 'synthetic-private-title'}];
+      if (path.includes('/issues?')) return [];
+      throw Error(path);
+    });
+    assert.equal(visibilityReads, 2);
+    assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null,
+      reason: outcome === 'private' ? 'Not a public repository' : 'Not verified in this refresh'}]);
+    assert.doesNotMatch(replaceSnapshot(snapshot, data), /synthetic-private-/);
+  });
+}
