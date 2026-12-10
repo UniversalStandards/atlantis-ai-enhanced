@@ -387,8 +387,62 @@ test('review collection bounds requests and keeps output stable across response 
   assert.equal(replaceSnapshot(withOldReviews, first), replaceSnapshot(withOldReviews, second));
 });
 
-test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
+const descendants = node => [node, ...node.children.flatMap(descendants)];
+
+function renderDashboard(data) {
   const template = readFileSync(new URL('../docs/operations/portfolio-control-center.html', import.meta.url), 'utf8');
+  const page = replaceSnapshot(template, data);
+  const nodes = new Map();
+  const matchesClass = (node, selector) => node.className?.split(' ').includes(selector.slice(1));
+  const createNode = tag => ({
+    tagName: tag?.toUpperCase(), dataset: {}, value: '', children: [],
+    append(child) { this.children.push(child); },
+    addEventListener() {},
+    querySelectorAll(selector) {
+      return this.children.flatMap(descendants).filter(node => matchesClass(node, selector));
+    },
+    get childElementCount() { return this.children.length; },
+    get text() { return this.children.map(child => child.text).join(' ') + (this.textContent ?? ''); }
+  });
+  const document = {
+    getElementById(id) {
+      assert.ok(page.includes('id="' + id + '"'));
+      if (!nodes.has(id)) nodes.set(id, createNode());
+      return nodes.get(id);
+    },
+    createElement: createNode,
+    querySelectorAll(selector) {
+      return [...nodes.values()].flatMap(node => node.querySelectorAll(selector));
+    }
+  };
+  document.getElementById('data').textContent = page.match(/id="data">([\s\S]*?)<\/script>/)[1];
+  runInNewContext(page.match(/<\/script><script>([\s\S]*?)<\/script>/)[1], {document});
+  return nodes;
+}
+
+test('dashboard renders an unavailable parent and counts its live nested child', () => {
+  const child = toRecord(record(10), true);
+  const nodes = renderDashboard({
+    head: checkHead,
+    rows: [{number: 8, unavailable: true}, child],
+    groups: [['Canonical', [8, 10]]],
+    critical: [], files: [], original: '', connected: []
+  });
+  const [group] = nodes.get('groups').children;
+  const [placeholder, liveRecord] = group.querySelectorAll('.record');
+  assert.equal(group.querySelectorAll('.record').length, 2);
+  assert.match(group.children[0].text, /Canonical · 1 records/);
+  assert.equal(placeholder.text, 'Record #8 · Unavailable');
+  assert.equal(placeholder.dataset.unavailable, 'true');
+  assert.equal(placeholder.hidden, false);
+  assert.equal(placeholder.children.length, 0);
+  assert.equal(liveRecord.hidden, false);
+  assert.match(liveRecord.text, /#10.*Task 10/);
+  assert.ok(descendants(liveRecord).some(node => node.href === child.url));
+  assert.match(nodes.get('count').text, /^1 matching engineering records/);
+});
+
+test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
   const rows = [71, 72, 73].map(number => toRecord(reviewPull(number), true));
   const eventUrl = 'https://api.github.com/repos/' + commentRepo + '/issues/events/101';
   const url = reviewPull(71).html_url + '#pullrequestreview-1';
@@ -409,29 +463,7 @@ test('dashboard renders review coverage and keeps matching external pull numbers
       {number: 73, status: 'unavailable', reviews: []}
     ]
   };
-  function render(data) {
-    const page = replaceSnapshot(template, data);
-    const nodes = new Map();
-    const createNode = () => ({
-      dataset: {}, value: '', children: [],
-      append(child) { this.children.push(child); },
-      addEventListener() {},
-      get text() { return this.children.map(child => child.text).join(' ') + (this.textContent ?? ''); }
-    });
-    const document = {
-      getElementById(id) {
-        assert.ok(page.includes('id="' + id + '"'));
-        if (!nodes.has(id)) nodes.set(id, createNode());
-        return nodes.get(id);
-      },
-      createElement: createNode,
-      querySelectorAll: () => []
-    };
-    document.getElementById('data').textContent = page.match(/id="data">([\s\S]*?)<\/script>/)[1];
-    runInNewContext(page.match(/<\/script><script>([\s\S]*?)<\/script>/)[1], {document});
-    return nodes;
-  }
-  const active = render(snapshot);
+  const active = renderDashboard(snapshot);
   assert.match(active.get('review-coverage').text, /1 of 3 pull requests/);
   assert.match(active.get('groups').text, /Partial review history/);
   assert.match(active.get('groups').text, /Canonical reviewer.*DISMISSED/);
@@ -445,13 +477,44 @@ test('dashboard renders review coverage and keeps matching external pull numbers
   assert.match(group.text, /Canonical actor/);
   assert.match(group.text, /GitHub returned no lifecycle events in the selected categories/);
   assert.match(group.text, /Lifecycle metadata unavailable/);
-  const descendants = node => [node, ...node.children.flatMap(descendants)];
   assert.ok(descendants(group).some(node => node.href === eventUrl));
   assert.ok(descendants(group).every(node => !node.href?.includes('/other/repo/issues/events/102')));
   assert.doesNotMatch(active.get('connected').text, /Canonical actor|GitHub lifecycle events/);
-  const legacy = render({...snapshot, pullReviews: undefined, issueTimelines: undefined});
+  const legacy = renderDashboard({...snapshot, pullReviews: undefined, issueTimelines: undefined});
   assert.match(legacy.get('timeline-coverage').text, /unavailable for this snapshot/);
   assert.match(legacy.get('review-coverage').text, /unavailable for this snapshot/);
+});
+
+
+test('dashboard footer links only to available pinned records', () => {
+  const roadmap = toRecord(record(64), true);
+  const program = toRecord(record(8), true);
+  const release = toRecord(reviewPull(10), true);
+  const snapshot = {head: checkHead, groups: [], critical: [], files: [], original: '', connected: []};
+  const footer = rows => renderDashboard({...snapshot, rows}).get('sources');
+  const links = node => node.children.filter(child => child.href).map(child => [child.textContent, child.href]);
+
+  const allLive = footer([program, release, roadmap]);
+  assert.equal(allLive.hidden, false);
+  assert.deepEqual(links(allLive), [
+    ['Roadmap #64', roadmap.url],
+    ['Program #8', program.url],
+    ['Release PR #10', release.url]
+  ]);
+
+  const someUnavailable = footer([
+    {...roadmap, unavailable: true},
+    program,
+    {number: release.number, unavailable: true},
+    toRecord(record(1), true)
+  ]);
+  assert.equal(someUnavailable.hidden, false);
+  assert.deepEqual(links(someUnavailable), [['Program #8', program.url]]);
+  assert.deepEqual(someUnavailable.children.map(child => child.textContent), ['Source: ', 'Program #8']);
+
+  const noneAvailable = footer([{...release, unavailable: true}, {number: program.number, unavailable: true}]);
+  assert.equal(noneAvailable.hidden, true);
+  assert.deepEqual(noneAvailable.children, []);
 });
 
 
