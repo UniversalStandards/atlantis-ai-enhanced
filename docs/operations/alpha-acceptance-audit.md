@@ -27,3 +27,23 @@ Gate names follow the [pinned release matrix](https://github.com/UniversalStanda
 ## Original work carried forward
 
 The sprint tracks inventory (#1), platform contracts (#2), the governed reference app (#3), workflows (#4), tracing (#5), evaluations (#6) and isolated development (#7). Source closure of #1, #4 and #5 does not supply same-run release evidence. For the next audit packet, trace each [#2 contract requirement](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/2) to integrated code and a test at the sprint SHA, then do the same for [#3](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/3). Keep real-provider and operational proof open wherever the available test uses a mock.
+
+## Governed conversation acceptance (#3)
+
+The [original requirement](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/3) covers the whole sign-in-to-tool scenario after a clean checkout. The table refers to the sprint revision above. The [reference runtime](../../apps/reference-governed-conversation/src/browser-runtime.ts), [conversation service](../../packages/event-store/src/governed-conversation.ts), [integration tests](../../apps/reference-governed-conversation/test/reference-browser.e2e.test.ts) and [Chromium scenarios](../../apps/reference-governed-conversation/test/reference-browser.runtime.playwright.ts) provide the source evidence.
+
+| Requirement | Sprint evidence | Work remaining |
+|---|---|---|
+| Authentication and tenant context | The reference UI accepts a user and tenant. Ownership checks restrict conversation access. | Bind identity to an authenticated session and verify isolation in that configuration. |
+| Persistent conversations and messages | A fresh app instance and a browser reload recover state from the reference stores. The browser uses session storage. | Demonstrate restart recovery on the selected external store. |
+| OpenAI and deterministic mock adapters | The service takes an injected streaming provider and includes an echo mock. | Run both adapters through the same application entry point on an authorized candidate. |
+| Streaming responses | The service consumes asynchronous chunks. The browser waits for the complete array and joins it before rendering. | Show the first chunk in the UI while the final chunk is still pending. |
+| Model-selection metadata | Sprint records a fixed mock label for assistant messages. [PR #74](https://github.com/UniversalStandards/atlantis-ai-enhanced/pull/74) captures adapter-declared metadata and omits unknown metadata. | Review and integrate the fix, then verify actual model provenance during the authorized provider run. |
+| Harmless demonstration tool | Chromium exercises the blocked call before approval and successful echo-status call afterward. | Include the same assertions in the full authenticated scenario. |
+| Policy, approval UI and audit | Tests exercise policy denial, bound approval, rejection of replayed approvals and audit readback. | Verify the decision and its audit record belong to the same full-scenario execution. |
+| User-controlled deletion | Supported local-store redaction is tested. An unsupported store can acknowledge deletion while retaining the text on sprint. [PR #60](https://github.com/UniversalStandards/atlantis-ai-enhanced/pull/60) corrects that path. | Integrate through review and verify stored content directly after deletion. |
+| Clean checkout and evaluation | [Sprint verification](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/3#issuecomment-7625288134) records 19 service, nine reference integration and two Chromium tests. The benchmark fixture uses a supplied generator and evaluator. | Run a scenario-specific evaluation alongside unit, integration and browser tests from a clean checkout. |
+
+In a local integration rehearsal, sprint plus #60 and #74 produced tree `0bbe3802c25d8fc1e0ac0a85ee84bec90bcc6fe1`. All 586 event-store tests across 98 files and the event-store TypeScript check passed. Both PRs still require repository review.
+
+For #2, the [contract-by-contract matrix in PR #71](https://github.com/UniversalStandards/atlantis-ai-enhanced/blob/00ccb668f0fc3d6d31a2fd5f2afb1422df507ce4/docs/verification/ISSUE_2_CONTRACT_ACCEPTANCE.md) tracks implementation and public-interface gaps. The [provider reconciliation](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/2#issuecomment-7496855226) requires mock and real adapters to run through unchanged application code. #74 addresses recorded provenance only.
