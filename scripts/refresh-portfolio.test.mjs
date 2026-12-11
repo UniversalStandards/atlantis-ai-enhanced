@@ -59,7 +59,7 @@ test('assignee and tree response order does not change the serialized snapshot',
     if (path.includes('/issues?')) {
       return [{...record(1), assignees: logins.map(login => ({login}))}];
     }
-    if (path.includes('/git/trees/')) return {sha: checkHead, tree: entries, truncated: false};
+    if (path.includes('/git/trees/')) return {sha: relatedTree, tree: entries, truncated: false};
     return readForChecks(async () => ({total_count: 0, check_runs: []}))(path);
   };
   const logins = ['zoe', 'Alex', 'ada'];
@@ -124,6 +124,12 @@ test('invalid canonical entry type and empty connected paths are never accepted'
 });
 
 const checkHead = 'b'.repeat(40);
+const relatedHead = 'c'.repeat(40);
+const relatedTree = 'd'.repeat(40);
+const relatedPath = '/repos/UniversalStandards/related';
+const relatedDefault = 'release/public';
+const relatedRefPath = `${relatedPath}/branches/${encodeURIComponent(relatedDefault)}`;
+const relatedTreePath = `${relatedPath}/git/trees/${relatedHead}?recursive=1`;
 const checkRun = id => ({
   id, head_sha: checkHead, name: 'Check ' + id, status: 'completed',
   conclusion: 'success', details_url: 'https://internal.example/sensitive', output: {text: 'sensitive'}
@@ -140,6 +146,82 @@ const readForChecks = readChecks => async path => {
   if (path.includes('/issues/comments?')) return [];
   return readChecks(path);
 };
+
+test('connected inventory records the default branch commit and reads its exact tree', async () => {
+  const paths = [];
+  const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related'}]});
+  const data = await refresh(snapshot, async path => {
+    if (!path.startsWith(relatedPath)) return readForChecks(() => { throw Error(path); })(path);
+    paths.push(path);
+    if (path === relatedPath) return {visibility: 'public', default_branch: relatedDefault};
+    if (path === relatedRefPath) return {commit: {sha: relatedHead}};
+    if (path === relatedTreePath) return {
+      sha: relatedTree, truncated: false, tree: [{path: 'README.md', type: 'blob'}]
+    };
+    if (path.includes('/issues?')) return [];
+    throw Error(path);
+  });
+  assert.deepEqual(paths.filter(path => path.includes('/branches/')), [relatedRefPath, relatedRefPath]);
+  assert.deepEqual(paths.filter(path => path.includes('/git/trees/')), [relatedTreePath]);
+  assert.ok(paths.indexOf(relatedRefPath) < paths.indexOf(relatedTreePath));
+  assert.ok(paths.indexOf(relatedTreePath) < paths.lastIndexOf(relatedRefPath));
+  assert.deepEqual(data.connected, [{name: 'related', issues: [], issuePageFull: false,
+    defaultBranch: relatedDefault, head: relatedHead, sha: relatedTree,
+    entries: 1, roots: ['README.md'], errors: false}]);
+});
+
+for (const [outcome, reason] of [
+  ['changed default branch', 'Default branch changed during refresh'],
+  ['changed commit', 'Default branch head changed during refresh'],
+  ['unavailable initial ref', 'Not verified in this refresh'],
+  ['unavailable final ref', 'Not verified in this refresh'],
+  ['invalid initial commit', 'Not verified in this refresh'],
+  ['missing default branch', 'Not verified in this refresh']
+]) {
+  test(`connected inventory is withheld for ${outcome}`, async () => {
+    let metadataReads = 0;
+    let refReads = 0;
+    const paths = [];
+    const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{
+      name: 'related', head: 'e'.repeat(40), sha: 'f'.repeat(40), roots: ['stale-path']
+    }]});
+    const data = await refresh(snapshot, async path => {
+      if (!path.startsWith(relatedPath)) return readForChecks(() => { throw Error(path); })(path);
+      paths.push(path);
+      if (path === relatedPath) {
+        metadataReads++;
+        if (outcome === 'missing default branch') return {visibility: 'public'};
+        const default_branch = outcome === 'changed default branch' && metadataReads === 2
+          ? 'different-branch' : relatedDefault;
+        return {visibility: 'public', default_branch};
+      }
+      if (path === relatedRefPath) {
+        refReads++;
+        if (outcome === 'unavailable initial ref' || (outcome === 'unavailable final ref' && refReads === 2)) {
+          throw Error('unavailable-branch');
+        }
+        if (outcome === 'invalid initial commit') return {commit: {sha: relatedTree.slice(1)}};
+        return {commit: {sha: outcome === 'changed commit' && refReads === 2 ? 'a'.repeat(40) : relatedHead}};
+      }
+      if (path === relatedTreePath) return {
+        sha: relatedTree, truncated: false, tree: [{path: 'collected-path', type: 'blob'}]
+      };
+      if (path.includes('/issues?')) return [{...record(1), title: 'collected-issue'}];
+      throw Error(path);
+    });
+    assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null, reason}]);
+    assert.doesNotMatch(replaceSnapshot(snapshot, data), /(?:stale-path|collected-path|collected-issue|unavailable-branch)/);
+    if (outcome === 'unavailable initial ref' || outcome === 'invalid initial commit') {
+      assert.deepEqual(paths, [relatedPath, relatedRefPath]);
+    } else if (outcome === 'missing default branch') {
+      assert.deepEqual(paths, [relatedPath]);
+    } else {
+      assert.ok(paths.includes(relatedTreePath));
+      assert.equal(metadataReads, 2);
+      assert.equal(refReads, outcome === 'changed default branch' ? 1 : 2);
+    }
+  });
+}
 
 test('collects latest check runs for the exact sprint commit across pages', async () => {
   const paths = [];
@@ -687,25 +769,34 @@ test('refresh rejects a repository that becomes private with unchanged branch he
 for (const outcome of ['private', 'read failure']) {
   test(`connected inventory is withheld after final visibility check: ${outcome}`, async () => {
     let visibilityReads = 0;
+    let refReads = 0;
+    let treeReads = 0;
     const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related'}]});
     const data = await refresh(snapshot, async path => {
       if (path.endsWith('/related')) {
         visibilityReads++;
-        if (visibilityReads === 1) return {visibility: 'public', default_branch: 'main'};
+        if (visibilityReads === 1) return {visibility: 'public', default_branch: relatedDefault};
         if (outcome === 'read failure') throw Error('synthetic-private-error');
         return {visibility: 'private'};
       }
       if (path.endsWith('/atlantis-ai-enhanced')) return {visibility: 'public'};
+      if (path === relatedRefPath) {
+        refReads++;
+        return {commit: {sha: relatedHead}};
+      }
       if (path.includes('/branches/')) return {commit: {sha: 'a'.repeat(40)}};
-      if (path.includes('/related/git/trees/')) return {
-        sha: 'b'.repeat(40), truncated: false, tree: [{path: 'synthetic-private-file', type: 'blob'}]
-      };
+      if (path === relatedTreePath) {
+        treeReads++;
+        return {sha: relatedTree, truncated: false, tree: [{path: 'synthetic-private-file', type: 'blob'}]};
+      }
       if (path.includes('/git/trees/')) return {truncated: false, tree: []};
       if (path.includes('/related/issues?')) return [{...record(1), title: 'synthetic-private-title'}];
       if (path.includes('/issues?')) return [];
       throw Error(path);
     });
     assert.equal(visibilityReads, 2);
+    assert.equal(refReads, 1);
+    assert.equal(treeReads, 1);
     assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null,
       reason: outcome === 'private' ? 'Not a public repository' : 'Not verified in this refresh'}]);
     assert.doesNotMatch(replaceSnapshot(snapshot, data), /synthetic-private-/);

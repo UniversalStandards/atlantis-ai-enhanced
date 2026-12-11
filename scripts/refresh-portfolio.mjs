@@ -47,6 +47,14 @@ async function get(path) {
 }
 const validTreeEntry=x=>!!x&&typeof x.path==='string'&&x.path.length>0&&['blob','tree','commit'].includes(x.type);
 
+async function readConnectedHead(read, path, branch) {
+  if (typeof branch !== 'string' || !branch.trim()) throw new Error('Missing connected default branch');
+  const ref = await read(`${path}/branches/${encodeURIComponent(branch)}`);
+  const head = ref?.commit?.sha;
+  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head)) throw new Error('Cannot establish exact connected head');
+  return head;
+}
+
 async function readCheckRuns(read, root, head) {
   const runs = new Map();
   let expected;
@@ -263,21 +271,38 @@ export async function refresh(html, read=get) {
     const p=repositoryPath(r.name);
     try {
       const meta=await read(p);if(!isPublicRepository(meta)) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
+      const defaultBranch = meta.default_branch;
+      const head = await readConnectedHead(read, p, defaultBranch);
       const issues = (await paginate(read, `${p}/issues?state=all`))
         .map(x => toRecord(x)).sort((a, b) => b.number - a.number);
-      let inventory={};try{const t=await read(`${p}/git/trees/${encodeURIComponent(meta.default_branch)}?recursive=1`);if(t.truncated!==false||!Array.isArray(t.tree)||!(/^[0-9a-f]{40}$/i.test(t.sha??''))||t.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete connected tree');inventory={sha:t.sha,entries:t.tree.length,roots:t.tree.filter(x=>!x.path.includes('/')).map(x=>x.path).sort(),errors:false};}catch{inventory={errors:true};}
-      connected.push({name:r.name,issues,issuePageFull:false,...inventory});
+      let inventory = {errors: true};
+      try {
+        const t = await read(`${p}/git/trees/${head}?recursive=1`);
+        if (t.truncated !== false || !Array.isArray(t.tree) || typeof t.sha !== 'string' ||
+            !/^[0-9a-f]{40}$/i.test(t.sha) || t.tree.some(x => !validTreeEntry(x))) {
+          throw new Error('Incomplete connected tree');
+        }
+        inventory = {sha: t.sha, entries: t.tree.length, roots: t.tree.filter(x => !x.path.includes('/')).map(x => x.path).sort(), errors: false};
+      } catch {
+        // A verified branch can still have an incomplete tree response.
+      }
+      connected.push({name:r.name,issues,issuePageFull:false,defaultBranch,head,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
   const checkRuns=await readCheckRuns(read,root,head);
   const issueComments=await readIssueComments(read,root,liveRows);
   const pullReviews=await readPullReviews(read,root,liveRows);
   const issueTimelines=await readIssueTimelines(read,root,liveRows);
-  for (const [index, {name, issues}] of connected.entries()) {
+  for (const [index, {name, issues, defaultBranch, head: connectedHead}] of connected.entries()) {
     if (issues === null) continue;
     let reason;
     try {
-      if (!isPublicRepository(await read(repositoryPath(name)))) reason = 'Not a public repository';
+      const path = repositoryPath(name);
+      const meta = await read(path);
+      if (!isPublicRepository(meta)) reason = 'Not a public repository';
+      else if (typeof meta.default_branch !== 'string' || !meta.default_branch.trim()) reason = 'Not verified in this refresh';
+      else if (meta.default_branch !== defaultBranch) reason = 'Default branch changed during refresh';
+      else if (await readConnectedHead(read, path, defaultBranch) !== connectedHead) reason = 'Default branch head changed during refresh';
     } catch {
       reason = 'Not verified in this refresh';
     }
