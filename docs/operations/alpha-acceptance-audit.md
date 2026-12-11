@@ -47,3 +47,16 @@ The [original requirement](https://github.com/UniversalStandards/atlantis-ai-enh
 In a local integration rehearsal, sprint plus #60 and #74 produced tree `0bbe3802c25d8fc1e0ac0a85ee84bec90bcc6fe1`. All 586 event-store tests across 98 files and the event-store TypeScript check passed. Both PRs still require repository review.
 
 For #2, the [contract-by-contract matrix in PR #71](https://github.com/UniversalStandards/atlantis-ai-enhanced/blob/00ccb668f0fc3d6d31a2fd5f2afb1422df507ce4/docs/verification/ISSUE_2_CONTRACT_ACCEPTANCE.md) tracks implementation and public-interface gaps. The [provider reconciliation](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/2#issuecomment-7496855226) requires mock and real adapters to run through unchanged application code. #74 addresses recorded provenance only.
+
+## Execution tracing, budgets and replay (#5)
+
+The [issue closure](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/5#issuecomment-5450855054) records platform acceptance at `c49ac47b`. The evidence below is present at sprint `68cd0a80`. Operational trace completeness and downstream telemetry remain Day-7 gates.
+
+| Original scope | Sprint evidence | Remaining verification |
+|---|---|---|
+| Canonical event envelope and event coverage | The [event sink tests](../../packages/event-store/test/execution-event-sink.test.ts) cover appending and reading events. The [event catalog](../../packages/contracts/src/execution-event-types.ts) includes workflow attempts, tools, evaluation, approvals and supervisor escalation. | Trace agent, model and policy decisions to their actual records on the same candidate run. Catalog membership alone cannot establish producer coverage. |
+| Trace and topology API | [Topology tests](../../packages/event-store/test/execution-topology.test.ts) exercise causal edges. The [reference workflow](../../packages/event-store/test/day7-reference-workflow.acceptance.test.ts) publishes a complete fixture trace and withholds the artifact while approval is pending. | Capture the displayed conversation graph for the operational run and reconcile its nodes to recorded events. |
+| Tool, retry, iteration, token, time and cost limits | [Execution summary tests](../../packages/event-store/test/execution-summary.test.ts) exercise elapsed time, usage totals, headroom and an exceeded token limit. | Distinguish reporting an excess from enforcing each configured limit during execution. |
+| Circuit breakers and escalation records | [Workflow tests](../../packages/contracts/test/workflow-orchestration.test.ts) assert supervisor escalation. | Demonstrate the configured breaker transition and its escalation record under the same failure. |
+| Deterministic fixture replay | [Replay evidence tests](../../packages/event-store/test/execution-replay-evidence.test.ts) compare repeated canonical projections and reject divergence and fixture substitution. | Replay the recorded candidate trace and compare its evidence. |
+| OpenTelemetry export | [Exporter tests](../../packages/event-store/test/opentelemetry-release-exporter.test.ts) exercise span projection, adapter delivery and sink failure. | Verify downstream receipt on an authorized collector and evidence retention through an export failure. |
