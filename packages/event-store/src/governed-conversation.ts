@@ -37,10 +37,14 @@ export interface ConversationSnapshot {
 }
 
 export interface DeterministicConversationProvider {
+  /** Normalized model metadata for this provider instance, when available. */
+  readonly model?: ConversationMessage["model"];
   stream(prompt: string): AsyncIterable<string>;
 }
 
 export class EchoMockConversationProvider implements DeterministicConversationProvider {
+  public readonly model = Object.freeze({ family: "mock", capability: "conversation" });
+
   public async *stream(prompt: string): AsyncIterable<string> {
     for (const token of `mock:${prompt.trim()}`.split(" ")) yield `${token} `;
   }
@@ -350,9 +354,23 @@ export class GovernedConversationService {
    this.refreshCounterFromStore();
    const record = this.requireActiveConversation(identity, id);
    const normalizedContent = requireNonEmpty("content", content);
+   const providerModel = this.provider.model;
+   const model = providerModel === undefined
+     ? undefined
+     : Object.freeze({ family: providerModel.family, capability: providerModel.capability });
    const userMessage = this.append(id, "conversation.message", { tenantId: record.snapshot.tenantId, userId: record.snapshot.userId, message: Object.freeze({ id: this.nextId("message"), role: "user", content: normalizedContent }) }, record.streamVersion);
    const chunks: string[] = []; for await (const chunk of this.provider.stream(normalizedContent)) chunks.push(chunk);
-   this.append(id, "conversation.message", { tenantId: record.snapshot.tenantId, userId: record.snapshot.userId, message: Object.freeze({ id: this.nextId("message"), role: "assistant", content: chunks.join("").trimEnd(), model: Object.freeze({ family: "mock", capability: "conversation" }) }) }, userMessage.streamVersion);
+   const message: ConversationMessage = Object.freeze({
+     id: this.nextId("message"),
+     role: "assistant",
+     content: chunks.join("").trimEnd(),
+     ...(model === undefined ? {} : { model }),
+   });
+   this.append(id, "conversation.message", {
+     tenantId: record.snapshot.tenantId,
+     userId: record.snapshot.userId,
+     message,
+   }, userMessage.streamVersion);
    return Object.freeze(chunks);
   }
   public buildToolApproval(identity: ConversationIdentity, id: string, toolName: string): ApprovalRequest {
