@@ -61,10 +61,19 @@ const fixture = `<!doctype html>
         async *stream() {
           yield "<first>";
           await secondChunk;
+          if (location.search === "?outcome=error") throw new Error("tenant-a provider error");
           yield " second";
         },
       };
       const app = new ReferenceConversationApp(new GovernedConversationService(undefined, provider));
+      // Observe the real send promise so assertions wait for the late response handler.
+      const sendMessage = app.sendMessage.bind(app);
+      app.sendMessage = (...args) => {
+        const response = sendMessage(...args);
+        const markSettled = () => setTimeout(() => document.body.dataset.sendSettled = "yes", 0);
+        response.then(markSettled, markSettled);
+        return response;
+      };
       mountReferenceConversationBrowserApp(document, app);
     </script>
   </body>
@@ -92,7 +101,7 @@ test.afterAll(async () => {
   await rm(compiledRoot, { recursive: true, force: true });
 });
 
-test("renders the first assistant chunk before the provider completes and stores one final reply", async ({ page }) => {
+test.beforeEach(async ({ page }) => {
   await page.route(`${origin}/**`, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname === "/") {
@@ -101,6 +110,9 @@ test("renders the first assistant chunk before the provider completes and stores
     }
     await route.fulfill({ path: join(compiledRoot, pathname), contentType: "text/javascript; charset=utf-8" });
   });
+});
+
+test("renders the first assistant chunk before the provider completes and stores one final reply", async ({ page }) => {
   await page.goto(origin);
   await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
   await page.getByTestId("tenant-id").fill("tenant-a");
@@ -131,3 +143,39 @@ test("renders the first assistant chunk before the provider completes and stores
   await expect(page.getByTestId("result")).toHaveText("<first> second");
   await expect(page.getByTestId("error")).toBeEmpty();
 });
+
+for (const outcome of ["complete", "error"]) {
+  test(`keeps tenant B isolated when tenant A's stream settles with ${outcome}`, async ({ page }) => {
+    await page.goto(`${origin}/?outcome=${outcome}`);
+    await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
+    await page.getByTestId("tenant-id").fill("tenant-a");
+    await page.getByTestId("user-id").fill("user-a");
+    await page.getByTestId("sign-in").click();
+    await page.getByTestId("create-conversation").click();
+    await page.getByTestId("message-input").fill("tenant-a private message");
+    await page.getByTestId("send-message").click();
+    const draft = page.locator("[data-context='streaming-assistant']");
+    await expect(draft).toHaveText("<first>");
+
+    await page.getByTestId("tenant-id").fill("tenant-b");
+    await page.getByTestId("user-id").fill("user-b");
+    await page.getByTestId("sign-in").click();
+    await page.getByTestId("create-conversation").click();
+    const conversation = page.locator("[data-context='conversation']");
+    await expect(page.getByTestId("result")).toHaveText(/^conversation-\d+$/);
+    const tenantBConversation = await page.getByTestId("result").innerText();
+    await expect(conversation).toHaveText(tenantBConversation);
+    await expect(draft).toBeEmpty();
+
+    await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
+    await expect(page.locator("body")).toHaveAttribute("data-send-settled", "yes");
+    await expect(page.locator("[data-context='identity']")).toHaveText("tenant=tenant-b;user=user-b");
+    await expect(conversation).toHaveText(tenantBConversation);
+    await expect(draft).toBeEmpty();
+    await expect(page.locator("[data-context='messages']")).toBeEmpty();
+    await expect(page.getByTestId("result")).toHaveText(tenantBConversation);
+    await expect(page.getByTestId("error")).toBeEmpty();
+    await expect(page.getByTestId("audit-types")).toHaveText("conversation.created");
+    await expect(page.getByTestId("audit-message-contents")).toBeEmpty();
+  });
+}
