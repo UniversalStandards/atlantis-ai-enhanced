@@ -874,20 +874,25 @@ test('timeline bounds record and page reads and never requests noncanonical rows
   assert.deepEqual(data.issueTimelines.at(-1), {number: 101, status: 'partial', events: []});
 });
 
-test('canonical repository identity must remain stable with the same slug and branch head', async () => {
-  let metadataReads = 0;
-  let branchReads = 0;
-  const read = readForChecks(async () => ({total_count: 0, check_runs: []}));
-  await assert.rejects(refresh(html, async path => {
-    if (path.endsWith('/atlantis-ai-enhanced')) {
-      return {id: canonicalId + metadataReads++, visibility: 'public'};
-    }
-    if (path.includes('/branches/')) branchReads++;
-    return read(path);
-  }), /Canonical repository identity changed during refresh/);
-  assert.equal(metadataReads, 2);
-  assert.equal(branchReads, 2);
-});
+for (const [outcome, finalId, error] of [
+  ['changes', canonicalId + 1, /Canonical repository identity changed during refresh/],
+  ['is missing', undefined, /Cannot establish canonical repository identity/]
+]) {
+  test(`refresh rejects when the final canonical repository ID ${outcome} with the same slug and head`, async () => {
+    let metadataReads = 0;
+    let branchReads = 0;
+    const read = readForChecks(async () => ({total_count: 0, check_runs: []}));
+    await assert.rejects(refresh(html, async path => {
+      if (path.endsWith('/atlantis-ai-enhanced')) {
+        return {id: ++metadataReads === 1 ? canonicalId : finalId, visibility: 'public'};
+      }
+      if (path.includes('/branches/')) branchReads++;
+      return read(path);
+    }), error);
+    assert.equal(metadataReads, 2);
+    assert.equal(branchReads, 2);
+  });
+}
 
 test('canonical and connected repositories require positive safe integer IDs', async () => {
   const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related', roots: ['stale-path']}]});
