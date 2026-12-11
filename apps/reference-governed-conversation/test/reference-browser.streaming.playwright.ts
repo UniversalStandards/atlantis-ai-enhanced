@@ -1,0 +1,133 @@
+import { execFile as execFileCallback } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { expect, test } from "@playwright/test";
+
+const execFile = promisify(execFileCallback);
+const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const origin = "http://reference-stream.test";
+const appPath = "/apps/reference-governed-conversation/src";
+const eventStorePath = "/packages/event-store/src";
+let compiledRoot: string;
+
+const fixture = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <script type="importmap">
+      {
+        "imports": {
+          "@atlantis/event-store/governed-conversation": "${eventStorePath}/governed-conversation.js",
+          "@atlantis/contracts/approval-control": "/packages/contracts/src/approval-control.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <label>Tenant <input data-testid="tenant-id" /></label>
+    <label>User <input data-testid="user-id" /></label>
+    <label>Conversation <input data-testid="open-conversation-id" /></label>
+    <label>Message <input data-testid="message-input" /></label>
+    <input data-testid="tool-name" hidden />
+    <input data-testid="resolved-by" hidden />
+    <input data-testid="resolved-at" hidden />
+    <button data-testid="sign-in">Sign in</button>
+    <button data-testid="create-conversation">Create conversation</button>
+    <button data-testid="send-message">Send message</button>
+    <button data-testid="sign-out" hidden></button>
+    <button data-testid="open-conversation" hidden></button>
+    <button data-testid="request-tool" hidden></button>
+    <button data-testid="execute-tool" hidden></button>
+    <button data-testid="approve-tool" hidden></button>
+    <button data-testid="delete-conversation" hidden></button>
+    <section data-testid="shell" role="status" aria-live="polite"></section>
+    <pre data-testid="audit-types"></pre>
+    <pre data-testid="audit-message-contents"></pre>
+    <pre data-testid="error" role="alert"></pre>
+    <pre data-testid="result" role="status"></pre>
+    <script type="module">
+      import { mountReferenceConversationBrowserApp } from "${appPath}/browser-runtime.js";
+      import { ReferenceConversationApp } from "${appPath}/reference-app.js";
+      import { GovernedConversationService } from "${eventStorePath}/governed-conversation.js";
+
+      const secondChunk = new Promise((resolve) => {
+        document.addEventListener("release-second-chunk", resolve, { once: true });
+      });
+      const provider = {
+        async *stream() {
+          yield "<first>";
+          await secondChunk;
+          yield " second";
+        },
+      };
+      const app = new ReferenceConversationApp(new GovernedConversationService(undefined, provider));
+      mountReferenceConversationBrowserApp(document, app);
+    </script>
+  </body>
+</html>`;
+
+test.beforeAll(async () => {
+  compiledRoot = await mkdtemp(join(tmpdir(), "atlantis-reference-stream-"));
+  await execFile(
+    process.execPath,
+    [
+      join(repositoryRoot, "node_modules/typescript/bin/tsc"),
+      "--module", "nodenext",
+      "--moduleResolution", "nodenext",
+      "--target", "es2022",
+      "--outDir", compiledRoot,
+      "--rootDir", repositoryRoot,
+      join(repositoryRoot, appPath, "browser-runtime.ts"),
+      join(repositoryRoot, "/packages/contracts/src/approval-control.ts"),
+    ],
+    { cwd: repositoryRoot },
+  );
+});
+
+test.afterAll(async () => {
+  await rm(compiledRoot, { recursive: true, force: true });
+});
+
+test("renders the first assistant chunk before the provider completes and stores one final reply", async ({ page }) => {
+  await page.route(`${origin}/**`, async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/") {
+      await route.fulfill({ contentType: "text/html; charset=utf-8", body: fixture });
+      return;
+    }
+    await route.fulfill({ path: join(compiledRoot, pathname), contentType: "text/javascript; charset=utf-8" });
+  });
+  await page.goto(origin);
+  await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
+  await page.getByTestId("tenant-id").fill("tenant-a");
+  await page.getByTestId("user-id").fill("user-a");
+  await page.getByTestId("sign-in").click();
+  await page.getByTestId("create-conversation").click();
+  await expect(page.locator("[data-context='conversation']")).toHaveText("conversation-1");
+
+  const messages = page.locator("[data-context='messages']");
+  const draft = page.locator("[data-context='streaming-assistant']");
+  const auditContents = page.getByTestId("audit-message-contents");
+  const auditTypes = page.getByTestId("audit-types");
+  await page.getByTestId("message-input").fill("stream a reply");
+  await page.getByTestId("send-message").click();
+
+  await expect(draft).toHaveText("<first>");
+  await expect(messages).toHaveText("user:stream a reply");
+  await expect(auditContents).toHaveText("stream a reply");
+  await expect(auditTypes).toHaveText("conversation.created|conversation.message");
+  await expect(page.getByTestId("result")).toBeEmpty();
+
+  await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
+
+  await expect(messages).toHaveText("user:stream a reply|assistant:<first> second");
+  await expect(auditContents).toHaveText("stream a reply|<first> second");
+  await expect(auditTypes).toHaveText("conversation.created|conversation.message|conversation.message");
+  await expect(draft).toHaveText("");
+  await expect(page.getByTestId("result")).toHaveText("<first> second");
+  await expect(page.getByTestId("error")).toBeEmpty();
+});
