@@ -55,7 +55,7 @@ async function readConnectedHead(read, path, branch) {
   return head;
 }
 
-async function readCheckRuns(read, root, head) {
+async function readCheckRuns(read, root, head, repositoryName) {
   const runs = new Map();
   let expected;
   try {
@@ -80,7 +80,7 @@ async function readCheckRuns(read, root, head) {
           name: run.name,
           status: run.status,
           conclusion: run.conclusion,
-          url: `https://github.com/${OWNER}/${REPO}/runs/${run.id}`
+          url: `https://github.com/${OWNER}/${encodeURIComponent(repositoryName)}/runs/${run.id}`
         });
       }
       if (runs.size === expected) {
@@ -286,10 +286,11 @@ export async function refresh(html, read=get) {
       } catch {
         // A verified branch can still have an incomplete tree response.
       }
-      connected.push({name:r.name,issues,issuePageFull:false,defaultBranch,head,...inventory});
+      const checkRuns = await readCheckRuns(read, p, head, r.name);
+      connected.push({name:r.name,issues,issuePageFull:false,defaultBranch,head,checkRuns,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
-  const checkRuns=await readCheckRuns(read,root,head);
+  const checkRuns=await readCheckRuns(read,root,head,REPO);
   const issueComments=await readIssueComments(read,root,liveRows);
   const pullReviews=await readPullReviews(read,root,liveRows);
   const issueTimelines=await readIssueTimelines(read,root,liveRows);

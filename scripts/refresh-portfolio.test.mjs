@@ -130,8 +130,9 @@ const relatedPath = '/repos/UniversalStandards/related';
 const relatedDefault = 'release/public';
 const relatedRefPath = `${relatedPath}/branches/${encodeURIComponent(relatedDefault)}`;
 const relatedTreePath = `${relatedPath}/git/trees/${relatedHead}?recursive=1`;
-const checkRun = id => ({
-  id, head_sha: checkHead, name: 'Check ' + id, status: 'completed',
+const relatedChecksPath = `${relatedPath}/commits/${relatedHead}/check-runs?filter=latest&per_page=100&page=`;
+const checkRun = (id, head = checkHead) => ({
+  id, head_sha: head, name: 'Check ' + id, status: 'completed',
   conclusion: 'success', details_url: 'https://internal.example/sensitive', output: {text: 'sensitive'}
 });
 const withOldChecks = replaceSnapshot(html, {
@@ -147,7 +148,7 @@ const readForChecks = readChecks => async path => {
   return readChecks(path);
 };
 
-test('connected inventory records the default branch commit and reads its exact tree', async () => {
+test('connected inventory reads its exact tree and paginated check runs at the default branch commit', async () => {
   const paths = [];
   const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related'}]});
   const data = await refresh(snapshot, async path => {
@@ -158,6 +159,10 @@ test('connected inventory records the default branch commit and reads its exact 
     if (path === relatedTreePath) return {
       sha: relatedTree, truncated: false, tree: [{path: 'README.md', type: 'blob'}]
     };
+    if (path === relatedChecksPath + '1') return {
+      total_count: 101, check_runs: Array.from({length: 100}, (_, i) => checkRun(101 - i, relatedHead))
+    };
+    if (path === relatedChecksPath + '2') return {total_count: 101, check_runs: [checkRun(1, relatedHead)]};
     if (path.includes('/issues?')) return [];
     throw Error(path);
   });
@@ -165,8 +170,19 @@ test('connected inventory records the default branch commit and reads its exact 
   assert.deepEqual(paths.filter(path => path.includes('/git/trees/')), [relatedTreePath]);
   assert.ok(paths.indexOf(relatedRefPath) < paths.indexOf(relatedTreePath));
   assert.ok(paths.indexOf(relatedTreePath) < paths.lastIndexOf(relatedRefPath));
+  const checkPaths = paths.filter(path => path.includes('/check-runs?'));
+  assert.deepEqual(checkPaths, [relatedChecksPath + '1', relatedChecksPath + '2']);
+  assert.ok(paths.indexOf(relatedRefPath) < paths.indexOf(checkPaths[0]));
+  assert.ok(paths.indexOf(checkPaths[1]) < paths.lastIndexOf(relatedRefPath));
   assert.deepEqual(data.connected, [{name: 'related', issues: [], issuePageFull: false,
     defaultBranch: relatedDefault, head: relatedHead, sha: relatedTree,
+    checkRuns: {
+      head: relatedHead, complete: true,
+      runs: Array.from({length: 101}, (_, i) => ({
+        id: i + 1, name: 'Check ' + (i + 1), status: 'completed', conclusion: 'success',
+        url: `https://github.com/UniversalStandards/related/runs/${i + 1}`
+      }))
+    },
     entries: 1, roots: ['README.md'], errors: false}]);
 });
 
@@ -183,7 +199,8 @@ for (const [outcome, reason] of [
     let refReads = 0;
     const paths = [];
     const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{
-      name: 'related', head: 'e'.repeat(40), sha: 'f'.repeat(40), roots: ['stale-path']
+      name: 'related', head: 'e'.repeat(40), sha: 'f'.repeat(40), roots: ['stale-path'],
+      checkRuns: {head: 'e'.repeat(40), complete: true, runs: [{name: 'stale-check'}]}
     }]});
     const data = await refresh(snapshot, async path => {
       if (!path.startsWith(relatedPath)) return readForChecks(() => { throw Error(path); })(path);
@@ -206,17 +223,21 @@ for (const [outcome, reason] of [
       if (path === relatedTreePath) return {
         sha: relatedTree, truncated: false, tree: [{path: 'collected-path', type: 'blob'}]
       };
+      if (path === relatedChecksPath + '1') return {
+        total_count: 1, check_runs: [{...checkRun(1, relatedHead), name: 'collected-check'}]
+      };
       if (path.includes('/issues?')) return [{...record(1), title: 'collected-issue'}];
       throw Error(path);
     });
     assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null, reason}]);
-    assert.doesNotMatch(replaceSnapshot(snapshot, data), /(?:stale-path|collected-path|collected-issue|unavailable-branch)/);
+    assert.doesNotMatch(replaceSnapshot(snapshot, data), /(?:stale-path|collected-path|collected-issue|stale-check|collected-check|unavailable-branch)/);
     if (outcome === 'unavailable initial ref' || outcome === 'invalid initial commit') {
       assert.deepEqual(paths, [relatedPath, relatedRefPath]);
     } else if (outcome === 'missing default branch') {
       assert.deepEqual(paths, [relatedPath]);
     } else {
       assert.ok(paths.includes(relatedTreePath));
+      assert.ok(paths.includes(relatedChecksPath + '1'));
       assert.equal(metadataReads, 2);
       assert.equal(refReads, outcome === 'changed default branch' ? 1 : 2);
     }
@@ -261,6 +282,39 @@ test('distinguishes zero check runs from an unavailable or invalid read', async 
   for (const readChecks of badReads) {
     const data = await refresh(withOldChecks, readForChecks(readChecks));
     assert.deepEqual(data.checkRuns, {head: checkHead, complete: false, runs: []});
+  }
+});
+
+test('connected check runs distinguish empty results from invalid or unavailable data', async () => {
+  const snapshot = replaceSnapshot(html, {rows: [], groups: [], critical: [], connected: [{
+    name: 'related',
+    checkRuns: {head: relatedHead, complete: true, runs: [{name: 'stale-check'}]}
+  }]});
+  const collect = readRelatedChecks => refresh(snapshot, async path => {
+    if (path === relatedPath) return {visibility: 'public', default_branch: relatedDefault};
+    if (path === relatedRefPath) return {commit: {sha: relatedHead}};
+    if (path === relatedTreePath) return {sha: relatedTree, truncated: false, tree: []};
+    if (path.startsWith(relatedChecksPath)) return readRelatedChecks(path);
+    return readForChecks(() => ({total_count: 0, check_runs: []}))(path);
+  });
+  const empty = await collect(() => ({total_count: 0, check_runs: []}));
+  assert.deepEqual(empty.connected[0].checkRuns, {head: relatedHead, complete: true, runs: []});
+
+  const badReads = [
+    () => { throw Error('GitHub read failed: HTTP 403'); },
+    () => ({total_count: 2, check_runs: [checkRun(1, relatedHead)]}),
+    () => ({total_count: 1, check_runs: [checkRun(1)]}),
+    () => ({total_count: 2, check_runs: [checkRun(1, relatedHead), checkRun(1, relatedHead)]}),
+    path => {
+      if (path.endsWith('page=2')) throw Error('GitHub read failed: HTTP 502');
+      return {total_count: 101, check_runs: Array.from({length: 100}, (_, i) => checkRun(i + 1, relatedHead))};
+    }
+  ];
+  for (const readRelatedChecks of badReads) {
+    const data = await collect(readRelatedChecks);
+    assert.equal(data.connected[0].errors, false);
+    assert.deepEqual(data.connected[0].checkRuns, {head: relatedHead, complete: false, runs: []});
+    assert.doesNotMatch(replaceSnapshot(snapshot, data), /stale-check/);
   }
 });
 
@@ -771,6 +825,7 @@ for (const outcome of ['private', 'read failure']) {
     let visibilityReads = 0;
     let refReads = 0;
     let treeReads = 0;
+    let checkReads = 0;
     const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related'}]});
     const data = await refresh(snapshot, async path => {
       if (path.endsWith('/related')) {
@@ -790,6 +845,10 @@ for (const outcome of ['private', 'read failure']) {
         return {sha: relatedTree, truncated: false, tree: [{path: 'synthetic-private-file', type: 'blob'}]};
       }
       if (path.includes('/git/trees/')) return {truncated: false, tree: []};
+      if (path === relatedChecksPath + '1') {
+        checkReads++;
+        return {total_count: 1, check_runs: [{...checkRun(1, relatedHead), name: 'synthetic-private-check'}]};
+      }
       if (path.includes('/related/issues?')) return [{...record(1), title: 'synthetic-private-title'}];
       if (path.includes('/issues?')) return [];
       throw Error(path);
@@ -797,6 +856,7 @@ for (const outcome of ['private', 'read failure']) {
     assert.equal(visibilityReads, 2);
     assert.equal(refReads, 1);
     assert.equal(treeReads, 1);
+    assert.equal(checkReads, 1);
     assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null,
       reason: outcome === 'private' ? 'Not a public repository' : 'Not verified in this refresh'}]);
     assert.doesNotMatch(replaceSnapshot(snapshot, data), /synthetic-private-/);
