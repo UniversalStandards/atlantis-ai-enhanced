@@ -556,6 +556,67 @@ function renderDashboard(data) {
   return nodes;
 }
 
+test('connected check-run rendering keeps branch commits, trees, and repository links distinct', () => {
+  const sprintUrl = 'https://github.com/UniversalStandards/atlantis-ai-enhanced/runs/1';
+  const relatedUrl = 'https://github.com/UniversalStandards/related/runs/1';
+  const nodes = renderDashboard({
+    head: checkHead, rows: [], groups: [], critical: [], files: [], original: '',
+    checkRuns: {head: checkHead, complete: true, runs: [
+      {id: 1, name: 'Sprint verification', status: 'completed', conclusion: 'success', url: sprintUrl}
+    ]},
+    connected: [{
+      name: 'related', issues: [], defaultBranch: relatedDefault,
+      head: relatedHead, sha: relatedTree, entries: 1, roots: ['README.md'],
+      checkRuns: {head: relatedHead, complete: true, runs: [
+        {id: 1, name: 'Connected verification', status: 'completed', conclusion: 'success', url: relatedUrl},
+        {id: 2, name: 'Connected queued run', status: 'queued', conclusion: null, url: sprintUrl}
+      ]}
+    }]
+  });
+  const [related] = nodes.get('connected').children;
+  assert.ok(related.text.includes('Default branch: ' + relatedDefault + ' · Commit SHA: ' + relatedHead));
+  assert.ok(related.text.includes('Tree SHA: ' + relatedTree));
+  assert.match(related.text, /GitHub check runs for the default-branch commit/);
+  assert.match(related.text, /Connected verification.*completed.*success/);
+  assert.match(related.text, /Connected queued run.*queued/);
+  assert.match(related.text, /README\.md/);
+  assert.doesNotMatch(related.text, /Sprint verification/);
+  assert.deepEqual(descendants(related).filter(node => node.href).map(node => node.href), [relatedUrl]);
+  const sprint = nodes.get('checks');
+  assert.match(sprint.text, /Sprint verification/);
+  assert.doesNotMatch(sprint.text, /Connected verification|Connected queued run/);
+  assert.deepEqual(descendants(sprint).filter(node => node.href).map(node => node.href), [sprintUrl]);
+});
+
+test('connected check-run rendering distinguishes a verified empty list from unavailable evidence', () => {
+  const repo = {name: 'related', issues: [], defaultBranch: relatedDefault, head: relatedHead, sha: relatedTree};
+  const run = {
+    id: 1, name: 'Stale verification', status: 'completed', conclusion: 'success',
+    url: 'https://github.com/UniversalStandards/related/runs/1'
+  };
+  const valid = {head: relatedHead, complete: true, runs: [run]};
+  const render = connected => renderDashboard({
+    head: checkHead, rows: [], groups: [], critical: [], files: [], original: '', connected: [connected]
+  }).get('connected');
+  const empty = render({...repo, checkRuns: {...valid, runs: []}});
+  assert.match(empty.text, /GitHub returned no check runs for this snapshot commit/);
+  assert.doesNotMatch(empty.text, /Check runs unavailable/);
+
+  for (const [scenario, connected] of [
+    ['legacy snapshot', {name: repo.name, issues: []}],
+    ['missing check collection', repo],
+    ['checks for another commit', {...repo, checkRuns: {...valid, head: checkHead}}],
+    ['incomplete collection', {...repo, checkRuns: {...valid, complete: false}}],
+    ['malformed run list', {...repo, checkRuns: {...valid, runs: {0: run, length: 1}}}],
+    ['unverified repository', {name: repo.name, errors: true, issues: null, checkRuns: valid}]
+  ]) {
+    const unavailable = render(connected);
+    assert.match(unavailable.text, /Check runs unavailable for this snapshot commit/, scenario);
+    assert.doesNotMatch(unavailable.text, /GitHub returned no check runs|Stale verification/, scenario);
+    assert.ok(descendants(unavailable).every(node => node.href !== run.url), scenario);
+  }
+});
+
 test('dashboard renders an unavailable parent and counts its live nested child', () => {
   const child = toRecord(record(10), true);
   const nodes = renderDashboard({

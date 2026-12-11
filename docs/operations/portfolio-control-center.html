@@ -94,20 +94,29 @@ function lifecycleHistory(p, row) {
   }
 }
 function record(p,r,external=false){let x=detail(p,(r.type||"")+" #"+r.number+" · "+r.title,"record");x.dataset.status=state(r);x.dataset.text=JSON.stringify(r).toLowerCase();let badge=el("span",label(r),x);badge.className="status "+state(r);el("p","Actor: "+(r.actor||"not recorded")+" · Assigned: "+((r.assigned||[]).join(", ")||"not recorded")+(r.source?" · "+r.source:""),x);el("p","Created: "+(r.created||"not collected")+" · Updated: "+(r.updated||"not recorded")+" · Closed: "+(r.closed||"—")+" · Merged: "+(r.merged||"—"),x).className="muted";link(x,"Open original record, full discussion and evidence ("+(r.comments??"unknown")+" comments)",r.url);if(!external){discussion(x,r);lifecycleHistory(x,r)}if(!external&&r.type==="PR")pullReviewHistory(x,r.number);if(r.body)body(detail(x,"Requirements / back brief (original record)"),r.body);else el("p",external?"Full content not yet reconciled; follow source.":"No body recorded.",x);return x}
-const checks = d.checkRuns;
-const checkSection = detail(by("checks"), "GitHub check runs for the snapshot sprint commit");
-if (checks?.head !== d.head || checks.complete !== true) {
-  el("p", "Check runs unavailable for this snapshot commit.", checkSection);
-} else if (!checks.runs.length) {
-  el("p", "GitHub returned no check runs for this snapshot commit.", checkSection);
-} else {
-  const list = el("ul", undefined, checkSection);
+function renderCheckRuns(parent, title, checks, head, repository) {
+  const section = detail(parent, title);
+  if (!/^[0-9a-f]{40}$/i.test(head ?? "") || checks?.head !== head ||
+      checks.complete !== true || !Array.isArray(checks.runs) ||
+      checks.runs.some(run => typeof run?.name !== "string" || typeof run.status !== "string" ||
+        (run.conclusion !== null && typeof run.conclusion !== "string"))) {
+    el("p", "Check runs unavailable for this snapshot commit.", section);
+    return;
+  }
+  if (!checks.runs.length) {
+    el("p", "GitHub returned no check runs for this snapshot commit.", section);
+    return;
+  }
+  const list = el("ul", undefined, section);
   for (const run of checks.runs) {
     const item = el("li", undefined, list);
-    link(item, run.name, run.url);
+    const url = `https://github.com/UniversalStandards/${encodeURIComponent(repository)}/runs/${run.id}`;
+    if (Number.isSafeInteger(run.id) && run.id > 0 && run.url === url) link(item, run.name, url);
+    else el("span", run.name, item);
     el("span", " · " + run.status + (run.conclusion ? " · " + run.conclusion : ""), item);
   }
 }
+renderCheckRuns(by("checks"), "GitHub check runs for the snapshot sprint commit", d.checkRuns, d.head, "atlantis-ai-enhanced");
 by("date").textContent=d.date;by("head").textContent=d.head;for(const [t,n] of [["Canonical records",liveRows.length],["Open",liveRows.filter(r=>state(r)==="open").length],["Merged PRs",liveRows.filter(r=>state(r)==="merged").length],["Closed / unmerged",liveRows.filter(r=>state(r)==="closed").length],["Connected repos",d.connected.length],["Sprint files",d.files.length]]){const x=el("div",undefined,by("cards"));x.className="card";el("b",n,x);el("span",t,x)}
 for(const [t,s,b] of d.critical){let x=detail(by("critical"),s+" · "+t);el("p",b,x)}
 const sources = by("sources");
@@ -144,7 +153,22 @@ for (const [name, ids] of d.groups) {
     if (!members.has(parentByChild.get(id))) node(group, id, members);
   }
 }
-for(const c of d.connected){let g=detail(by("connected"),c.name+" · "+(c.issues?.length??"unknown")+" visible records","group");el("p","Tree: "+(c.entries??"unverified")+" entries · SHA "+(c.sha||"unavailable")+(c.issuePageFull?" · first page only":"")+(c.errors?" · incomplete source read":""),g);if(c.roots)el("div",c.roots.join(" · "),detail(g,"Root tree paths")).className="pre";for(const r of c.issues||[])record(g,r,true)}
+for (const c of d.connected) {
+  const group = detail(by("connected"), c.name + " · " + (c.issues?.length ?? "unknown") + " visible records", "group");
+  const withheld = c.issues === null;
+  const head = !withheld && typeof c.defaultBranch === "string" && c.defaultBranch.trim() &&
+    /^[0-9a-f]{40}$/i.test(c.head ?? "") ? c.head : undefined;
+  el("p", "Default branch: " + (head ? c.defaultBranch : "unavailable") + " · Commit SHA: " + (head ?? "unavailable"), group);
+  renderCheckRuns(group, "GitHub check runs for the default-branch commit", c.checkRuns, head, c.name);
+  if (withheld) {
+    el("p", c.reason || "Connected inventory unavailable for this snapshot.", group).className = "muted";
+    continue;
+  }
+  el("p", "Tree: " + (c.entries ?? "unverified") + " entries · Tree SHA: " + (c.sha || "unavailable") +
+    (c.issuePageFull ? " · first page only" : "") + (c.errors ? " · incomplete source read" : ""), group);
+  if (c.roots) el("div", c.roots.join(" · "), detail(group, "Root tree paths")).className = "pre";
+  for (const row of c.issues ?? []) record(group, row, true);
+}
 body(detail(by("original"),"Modernization plan — original requirements"),d.original);let fs=detail(by("files"),d.files.length+" files (expand)");el("div",d.files.join("\n"),fs).className="pre";
 function filter(){let q=by("search").value.trim().toLowerCase(),s=by("status").value,all=[...document.querySelectorAll(".record")],matches=0;for(const r of all.reverse()){let own=(!q||r.dataset.text.includes(q))&&(!s||r.dataset.status===s), kids=[...r.querySelectorAll(".record")].some(k=>!k.hidden);r.hidden=!own&&!kids;if(own&&r.dataset.unavailable!=="true")matches++;if((q||s)&&!r.hidden&&r.tagName==="DETAILS")r.open=true}for(const g of document.querySelectorAll(".group")){g.hidden=!([...g.querySelectorAll(".record")].some(x=>!x.hidden))&&(!!q||!!s);if((q||s)&&!g.hidden)g.open=true}by("count").textContent=matches+" matching engineering records across the visible repository inventory."}by("search").addEventListener("input",filter);by("status").addEventListener("change",filter);by("expand").onclick=()=>document.querySelectorAll("details:not([hidden])").forEach(x=>{if(!x.closest("[hidden]"))x.open=true});by("collapse").onclick=()=>document.querySelectorAll("details").forEach(x=>x.open=false);filter();
 </script></body></html>
