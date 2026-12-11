@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {paginate,replaceSnapshot,reconcileGroups,toRecord,refresh} from './refresh-portfolio.mjs';
+const canonicalId = 101;
+const relatedId = 202;
 const record=n=>({number:n,title:'Task '+n,state:'open',html_url:'https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/'+n,user:{login:'example'},body:'</script><script>bad</script>'});
 const html=replaceSnapshot('<script type="application/json" id="data">{}</script>',{rows:[toRecord(record(1),true)],groups:[['old',[1]]],connected:[],critical:[]});
 test('paginate across full page',async()=>{const rows=await paginate(async p=>p.endsWith('page=1')?Array.from({length:100},(_,i)=>record(i+1)):[record(101)],'/issues');assert.equal(rows.length,101)});
 test('reject duplicate pages',async()=>{await assert.rejects(paginate(async()=>Array.from({length:100},(_,i)=>record(i+1)),'/issues'),/Duplicate/)});
 test('new records never lost',()=>{assert.deepEqual(reconcileGroups([['a',[1]]],[{number:1},{number:2}]),[['a',[1]],['Newly discovered — classify before acceptance',[2]]])});
 test('snapshot safely embeds hostile text',()=>{const out=replaceSnapshot(html,{body:'</script><script>bad</script>'});assert.equal((out.match(/<\/script>/g)||[]).length,1);assert.ok(out.includes('\\u003c'))});
-test('refresh keeps unavailable issue numbers and the exact tree',async()=>{const data=await refresh(html,async p=>{if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};if(p.includes('/git/trees/'))return {tree:[{type:'blob',path:'README.md'}],truncated:false};if(p.includes('/issues?'))return [record(2)];throw Error(p)});assert.equal(data.rows.length,2);assert.deepEqual(data.rows.find(x=>x.number===1),{number:1,unavailable:true});assert.equal(data.head,'a'.repeat(40));assert.deepEqual(data.files,['README.md'])});
-test('private canonical repository rejected',async()=>{await assert.rejects(refresh(html,async()=>({visibility:'private',private:true})),/non-public/)});
+test('refresh keeps unavailable issue numbers and the exact tree',async()=>{const data=await refresh(html,async p=>{if(p.endsWith('/atlantis-ai-enhanced'))return {id:canonicalId,visibility:'public',private:false};if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};if(p.includes('/git/trees/'))return {tree:[{type:'blob',path:'README.md'}],truncated:false};if(p.includes('/issues?'))return [record(2)];throw Error(p)});assert.equal(data.rows.length,2);assert.deepEqual(data.rows.find(x=>x.number===1),{number:1,unavailable:true});assert.equal(data.head,'a'.repeat(40));assert.deepEqual(data.files,['README.md'])});
+test('private canonical repository rejected',async()=>{await assert.rejects(refresh(html,async()=>({id:canonicalId,visibility:'private',private:true})),/non-public/)});
 
 test('successive refreshes preserve manually classified tasks and reuse the discovery group', () => {
   const classified = [['Release qualification', [8]]];
@@ -31,7 +33,7 @@ test('issue pagination order does not change the serialized snapshot', async () 
     connected: [{name: 'related'}]
   });
   const read = (canonical, related) => async path => {
-    if (path.endsWith('/related')) return {visibility: 'public', default_branch: 'main'};
+    if (path.endsWith('/related')) return {id: relatedId, visibility: 'public', default_branch: 'main'};
     if (path.includes('/related/issues?')) return related.map(record);
     if (path.includes('/issues?')) return canonical.map(record);
     return readForChecks(async () => ({total_count: 0, check_runs: []}))(path);
@@ -55,7 +57,7 @@ test('assignee and tree response order does not change the serialized snapshot',
     {type: 'blob', path: 'README.md'}
   ];
   const read = (logins, entries) => async path => {
-    if (path.endsWith('/related')) return {visibility: 'public', default_branch: 'main'};
+    if (path.endsWith('/related')) return {id: relatedId, visibility: 'public', default_branch: 'main'};
     if (path.includes('/issues?')) {
       return [{...record(1), assignees: logins.map(login => ({login}))}];
     }
@@ -76,7 +78,7 @@ test('assignee and tree response order does not change the serialized snapshot',
 test('canonical head movement aborts snapshot',async()=>{
   let reads=0;
   await assert.rejects(refresh(html,async p=>{
-    if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};
+    if(p.endsWith('/atlantis-ai-enhanced'))return {id:canonicalId,visibility:'public',private:false};
     if(p.includes('/branches/'))return {commit:{sha:(++reads===1?'a':'b').repeat(40)}};
     if(p.includes('/git/trees/'))return {tree:[],truncated:false};
     if(p.includes('/issues?'))return [record(2)];
@@ -85,7 +87,7 @@ test('canonical head movement aborts snapshot',async()=>{
 });
 test('unknown canonical tree completeness aborts snapshot',async()=>{
   await assert.rejects(refresh(html,async p=>{
-    if(p.endsWith('/atlantis-ai-enhanced'))return {visibility:'public',private:false};
+    if(p.endsWith('/atlantis-ai-enhanced'))return {id:canonicalId,visibility:'public',private:false};
     if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
     if(p.includes('/git/trees/'))return {tree:[]};
     throw Error(p);
@@ -94,7 +96,8 @@ test('unknown canonical tree completeness aborts snapshot',async()=>{
 test('malformed connected tree remains unverified without exposing stale inventory',async()=>{
   const withConnected=replaceSnapshot(html,{rows:[],groups:[],connected:[{name:'related',roots:['old-private-file']}],critical:[]});
   const data=await refresh(withConnected,async p=>{
-    if(p.endsWith('/atlantis-ai-enhanced')||p.endsWith('/related'))return {visibility:'public',private:false,default_branch:'main'};
+    if(p.endsWith('/atlantis-ai-enhanced'))return {id:canonicalId,visibility:'public',private:false};
+    if(p.endsWith('/related'))return {id:relatedId,visibility:'public',private:false,default_branch:'main'};
     if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
     if(p.includes('/related/git/trees/'))return {sha:'b'.repeat(40),truncated:false,tree:[{}]};
     if(p.includes('/git/trees/'))return {tree:[],truncated:false};
@@ -107,7 +110,8 @@ test('malformed connected tree remains unverified without exposing stale invento
 
 test('invalid canonical entry type and empty connected paths are never accepted',async()=>{
   const read=async p=>{
-    if(p.endsWith('/atlantis-ai-enhanced')||p.endsWith('/related'))return {visibility:'public',private:false,default_branch:'main'};
+    if(p.endsWith('/atlantis-ai-enhanced'))return {id:canonicalId,visibility:'public',private:false};
+    if(p.endsWith('/related'))return {id:relatedId,visibility:'public',private:false,default_branch:'main'};
     if(p.includes('/branches/'))return {commit:{sha:'a'.repeat(40)}};
     if(p.includes('/git/trees/'))return {sha:'b'.repeat(40),tree:[{path:'README.md',type:'invalid'}],truncated:false};
     throw Error(p);
@@ -140,7 +144,7 @@ const withOldChecks = replaceSnapshot(html, {
   checkRuns: {head: 'a'.repeat(40), complete: true, runs: [{name: 'Old check'}]}
 });
 const readForChecks = readChecks => async path => {
-  if (path.endsWith('/atlantis-ai-enhanced')) return {visibility: 'public', private: false};
+  if (path.endsWith('/atlantis-ai-enhanced')) return {id: canonicalId, visibility: 'public', private: false};
   if (path.includes('/branches/')) return {commit: {sha: checkHead}};
   if (path.includes('/git/trees/')) return {tree: [], truncated: false};
   if (path.includes('/issues?')) return [];
@@ -154,7 +158,7 @@ test('connected inventory reads its exact tree and paginated check runs at the d
   const data = await refresh(snapshot, async path => {
     if (!path.startsWith(relatedPath)) return readForChecks(() => { throw Error(path); })(path);
     paths.push(path);
-    if (path === relatedPath) return {visibility: 'public', default_branch: relatedDefault};
+    if (path === relatedPath) return {id: relatedId, visibility: 'public', default_branch: relatedDefault};
     if (path === relatedRefPath) return {commit: {sha: relatedHead}};
     if (path === relatedTreePath) return {
       sha: relatedTree, truncated: false, tree: [{path: 'README.md', type: 'blob'}]
@@ -187,6 +191,8 @@ test('connected inventory reads its exact tree and paginated check runs at the d
 });
 
 for (const [outcome, reason] of [
+  ['missing final repository identity', 'Not verified in this refresh'],
+  ['changed repository identity', 'Repository identity changed during refresh'],
   ['changed default branch', 'Default branch changed during refresh'],
   ['changed commit', 'Default branch head changed during refresh'],
   ['unavailable initial ref', 'Not verified in this refresh'],
@@ -207,10 +213,14 @@ for (const [outcome, reason] of [
       paths.push(path);
       if (path === relatedPath) {
         metadataReads++;
-        if (outcome === 'missing default branch') return {visibility: 'public'};
+        if (outcome === 'missing default branch') return {id: relatedId, visibility: 'public'};
         const default_branch = outcome === 'changed default branch' && metadataReads === 2
           ? 'different-branch' : relatedDefault;
-        return {visibility: 'public', default_branch};
+        if (outcome === 'missing final repository identity' && metadataReads === 2) {
+          return {visibility: 'public', default_branch};
+        }
+        const id = outcome === 'changed repository identity' && metadataReads === 2 ? relatedId + 1 : relatedId;
+        return {id, visibility: 'public', default_branch};
       }
       if (path === relatedRefPath) {
         refReads++;
@@ -239,7 +249,7 @@ for (const [outcome, reason] of [
       assert.ok(paths.includes(relatedTreePath));
       assert.ok(paths.includes(relatedChecksPath + '1'));
       assert.equal(metadataReads, 2);
-      assert.equal(refReads, outcome === 'changed default branch' ? 1 : 2);
+      assert.equal(refReads, ['missing final repository identity', 'changed repository identity', 'changed default branch'].includes(outcome) ? 1 : 2);
     }
   });
 }
@@ -291,7 +301,7 @@ test('connected check runs distinguish empty results from invalid or unavailable
     checkRuns: {head: relatedHead, complete: true, runs: [{name: 'stale-check'}]}
   }]});
   const collect = readRelatedChecks => refresh(snapshot, async path => {
-    if (path === relatedPath) return {visibility: 'public', default_branch: relatedDefault};
+    if (path === relatedPath) return {id: relatedId, visibility: 'public', default_branch: relatedDefault};
     if (path === relatedRefPath) return {commit: {sha: relatedHead}};
     if (path === relatedTreePath) return {sha: relatedTree, truncated: false, tree: []};
     if (path.startsWith(relatedChecksPath)) return readRelatedChecks(path);
@@ -864,12 +874,51 @@ test('timeline bounds record and page reads and never requests noncanonical rows
   assert.deepEqual(data.issueTimelines.at(-1), {number: 101, status: 'partial', events: []});
 });
 
+test('canonical repository identity must remain stable with the same slug and branch head', async () => {
+  let metadataReads = 0;
+  let branchReads = 0;
+  const read = readForChecks(async () => ({total_count: 0, check_runs: []}));
+  await assert.rejects(refresh(html, async path => {
+    if (path.endsWith('/atlantis-ai-enhanced')) {
+      return {id: canonicalId + metadataReads++, visibility: 'public'};
+    }
+    if (path.includes('/branches/')) branchReads++;
+    return read(path);
+  }), /Canonical repository identity changed during refresh/);
+  assert.equal(metadataReads, 2);
+  assert.equal(branchReads, 2);
+});
+
+test('canonical and connected repositories require positive safe integer IDs', async () => {
+  const snapshot = replaceSnapshot(html, {rows: [], groups: [], connected: [{name: 'related', roots: ['stale-path']}]});
+  const read = readForChecks(async () => ({total_count: 0, check_runs: []}));
+  for (const id of [undefined, null, 0, -1, 1.5, '202', Number.MAX_SAFE_INTEGER + 1]) {
+    const canonicalPaths = [];
+    await assert.rejects(refresh(html, async path => {
+      canonicalPaths.push(path);
+      return {id, visibility: 'public'};
+    }), /Cannot establish canonical repository identity/);
+    assert.deepEqual(canonicalPaths, ['/repos/UniversalStandards/atlantis-ai-enhanced']);
+
+    const relatedPaths = [];
+    const data = await refresh(snapshot, async path => {
+      if (!path.startsWith(relatedPath)) return read(path);
+      relatedPaths.push(path);
+      return {id, visibility: 'public', default_branch: relatedDefault};
+    });
+    assert.deepEqual(relatedPaths, [relatedPath]);
+    assert.deepEqual(data.connected, [{name: 'related', errors: true, issues: null,
+      reason: 'Not verified in this refresh'}]);
+    assert.doesNotMatch(replaceSnapshot(snapshot, data), /stale-path/);
+  }
+});
+
 test('refresh rejects a repository that becomes private with unchanged branch head', async () => {
   let visibilityReads = 0;
   const read = async path => {
     if (path.endsWith('/atlantis-ai-enhanced')) {
       visibilityReads++;
-      return {visibility: visibilityReads === 1 ? 'public' : 'private'};
+      return {id: canonicalId, visibility: visibilityReads === 1 ? 'public' : 'private'};
     }
     if (path.includes('/branches/')) return {commit: {sha: 'a'.repeat(40)}};
     if (path.includes('/git/trees/')) return {tree: [], truncated: false};
@@ -891,11 +940,11 @@ for (const outcome of ['private', 'read failure']) {
     const data = await refresh(snapshot, async path => {
       if (path.endsWith('/related')) {
         visibilityReads++;
-        if (visibilityReads === 1) return {visibility: 'public', default_branch: relatedDefault};
+        if (visibilityReads === 1) return {id: relatedId, visibility: 'public', default_branch: relatedDefault};
         if (outcome === 'read failure') throw Error('synthetic-private-error');
-        return {visibility: 'private'};
+        return {id: relatedId, visibility: 'private'};
       }
-      if (path.endsWith('/atlantis-ai-enhanced')) return {visibility: 'public'};
+      if (path.endsWith('/atlantis-ai-enhanced')) return {id: canonicalId, visibility: 'public'};
       if (path === relatedRefPath) {
         refReads++;
         return {commit: {sha: relatedHead}};

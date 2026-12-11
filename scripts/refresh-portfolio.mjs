@@ -10,6 +10,7 @@ const token = process.env.GITHUB_TOKEN;
 const marker = /(<script type="application\/json" id="data">)([\s\S]*?)(<\/script>)/;
 const repositoryPath = name => `/repos/${OWNER}/${encodeURIComponent(name)}`;
 const isPublicRepository = meta => meta?.visibility === 'public' && !meta.private;
+const isRepositoryId = id => Number.isSafeInteger(id) && id > 0;
 
 export function toRecord(x, full = false) {
   if (!Number.isSafeInteger(x.number) || typeof x.title !== 'string' || !/^https:\/\/github\.com\//.test(x.html_url ?? '')) throw new Error('Invalid issue record');
@@ -257,6 +258,8 @@ export async function refresh(html, read=get) {
   const match=html.match(marker);if(!match)throw new Error('Dashboard data marker missing');
   const old=JSON.parse(match[2]);const root=repositoryPath(REPO);
   const canonical=await read(root);if(!isPublicRepository(canonical))throw new Error('Refusing to export non-public canonical repository');
+  const canonicalId = canonical.id;
+  if (!isRepositoryId(canonicalId)) throw new Error('Cannot establish canonical repository identity');
   const branch=await read(`${root}/branches/${encodeURIComponent(REF)}`);const head=branch.commit?.sha;
   if(!/^[0-9a-f]{40}$/i.test(head??''))throw new Error('Cannot establish exact canonical head');
   const tree=await read(`${root}/git/trees/${head}?recursive=1`);if(tree.truncated!==false||!Array.isArray(tree.tree)||tree.tree.some(x=>!validTreeEntry(x)))throw new Error('Incomplete canonical tree');
@@ -267,10 +270,13 @@ export async function refresh(html, read=get) {
     .map(({number}) => ({number, unavailable: true}));
   const rows = [...liveRows, ...historicalRows].sort((a, b) => a.number - b.number);
   const connected=[];
+  const connectedIds = new Map();
   for(const r of old.connected) {
     const p=repositoryPath(r.name);
     try {
       const meta=await read(p);if(!isPublicRepository(meta)) {connected.push({name:r.name,errors:true,issues:null,reason:'Not a public repository'});continue;}
+      const repositoryId = meta.id;
+      if (!isRepositoryId(repositoryId)) throw new Error('Cannot establish connected repository identity');
       const defaultBranch = meta.default_branch;
       const head = await readConnectedHead(read, p, defaultBranch);
       const issues = (await paginate(read, `${p}/issues?state=all`))
@@ -287,6 +293,7 @@ export async function refresh(html, read=get) {
         // A verified branch can still have an incomplete tree response.
       }
       const checkRuns = await readCheckRuns(read, p, head, r.name);
+      connectedIds.set(connected.length, repositoryId);
       connected.push({name:r.name,issues,issuePageFull:false,defaultBranch,head,checkRuns,...inventory});
     }catch{connected.push({name:r.name,errors:true,issues:null,reason:'Not verified in this refresh'});}
   }
@@ -301,6 +308,8 @@ export async function refresh(html, read=get) {
       const path = repositoryPath(name);
       const meta = await read(path);
       if (!isPublicRepository(meta)) reason = 'Not a public repository';
+      else if (!isRepositoryId(meta.id)) reason = 'Not verified in this refresh';
+      else if (meta.id !== connectedIds.get(index)) reason = 'Repository identity changed during refresh';
       else if (typeof meta.default_branch !== 'string' || !meta.default_branch.trim()) reason = 'Not verified in this refresh';
       else if (meta.default_branch !== defaultBranch) reason = 'Default branch changed during refresh';
       else if (await readConnectedHead(read, path, defaultBranch) !== connectedHead) reason = 'Default branch head changed during refresh';
@@ -315,6 +324,8 @@ export async function refresh(html, read=get) {
   if (!isPublicRepository(finalCanonical)) {
     throw new Error('Refusing to export non-public canonical repository');
   }
+  if (!isRepositoryId(finalCanonical.id)) throw new Error('Cannot establish canonical repository identity');
+  if (finalCanonical.id !== canonicalId) throw new Error('Canonical repository identity changed during refresh; retry snapshot');
   // Critical path requirements are manually owned; never promote status from API state alone.
   return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,issueTimelines,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
