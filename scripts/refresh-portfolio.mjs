@@ -1,5 +1,5 @@
-import { readFile, writeFile, rename } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const OWNER = 'UniversalStandards';
@@ -329,5 +329,22 @@ export async function refresh(html, read=get) {
   // Critical path requirements are manually owned; never promote status from API state alone.
   return {...old,date:new Date().toISOString().slice(0,10),head,checkRuns,issueComments,pullReviews,issueTimelines,files:tree.tree.filter(x=>x.type==='blob').map(x=>x.path).sort(),rows,groups:reconcileGroups(old.groups,rows),connected,refreshNotes:'Source metadata was refreshed; manually curated release acceptance and original requirements still require independent reconciliation.'};
 }
-async function main(){const path=resolve(process.argv[2]??'docs/operations/portfolio-control-center.html');const html=await readFile(path,'utf8');const data=await refresh(html);const temp=path+'.refresh.tmp';await writeFile(temp,replaceSnapshot(html,data),{flag:'wx'});await rename(temp,path);console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x=>x.errors).length} connected inventories partial/unverified.`);}
+async function main() {
+  const path = resolve(process.argv[2] ?? 'docs/operations/portfolio-control-center.html');
+  const html = await readFile(path, 'utf8');
+  const data = await refresh(html);
+  const snapshot = replaceSnapshot(html, data);
+
+  // Each attempt stages on the same filesystem in a directory it alone owns.
+  const stagingDirectory = await mkdtemp(join(dirname(path), '.portfolio-refresh-'));
+  try {
+    const stagedSnapshot = join(stagingDirectory, 'snapshot.html');
+    await writeFile(stagedSnapshot, snapshot, { flag: 'wx' });
+    await rename(stagedSnapshot, path);
+  } finally {
+    await rm(stagingDirectory, { recursive: true, force: true });
+  }
+
+  console.log(`Refreshed ${data.rows.length} canonical records at ${data.head}; ${data.connected.filter(x => x.errors).length} connected inventories partial/unverified.`);
+}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{console.error(e.message);process.exitCode=1});
