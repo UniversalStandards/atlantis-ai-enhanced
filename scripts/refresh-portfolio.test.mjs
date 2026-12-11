@@ -442,6 +442,33 @@ test('dashboard renders an unavailable parent and counts its live nested child',
   assert.match(nodes.get('count').text, /^1 matching engineering records/);
 });
 
+test('dashboard renders a grouped pull request once when its parent is absent', () => {
+  const pull = toRecord(reviewPull(39), true);
+  const nodes = renderDashboard({
+    head: checkHead, rows: [pull], groups: [['Canonical', [39]]],
+    critical: [], files: [], original: '', connected: []
+  });
+  const [group] = nodes.get('groups').children;
+  const records = group.querySelectorAll('.record');
+  assert.deepEqual(records.map(node => node.children[0].text), ['PR #39 · Task 39']);
+  assert.ok(descendants(records[0]).some(node => node.href === pull.url));
+  assert.match(nodes.get('count').text, /^1 matching engineering records/);
+});
+
+test('dashboard renders a grouped child once under its parent when its grandparent is absent', () => {
+  const nodes = renderDashboard({
+    head: checkHead,
+    rows: [31, 32].map(number => toRecord(record(number), true)),
+    groups: [['Canonical', [32, 31]]],
+    critical: [], files: [], original: '', connected: []
+  });
+  const [group] = nodes.get('groups').children;
+  const records = group.querySelectorAll('.record');
+  assert.deepEqual(records.map(node => node.children[0].text), ['Issue #31 · Task 31', 'Issue #32 · Task 32']);
+  assert.deepEqual(records[0].querySelectorAll('.record'), [records[1]]);
+  assert.match(nodes.get('count').text, /^2 matching engineering records/);
+});
+
 test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
   const rows = [71, 72, 73].map(number => toRecord(reviewPull(number), true));
   const eventUrl = 'https://api.github.com/repos/' + commentRepo + '/issues/events/101';

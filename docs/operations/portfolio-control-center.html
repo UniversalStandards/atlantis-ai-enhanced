@@ -118,7 +118,9 @@ for (const [number, title] of [[64, "Roadmap #64"], [8, "Program #8"], [10, "Rel
   link(sources, title, row.url);
 }
 sources.hidden = !sources.childElementCount;
-const parents={8:[10,13,36],13:[14,27,28],1:[29,30],2:[9,11,57,59,63],4:[34,35],5:[12,15,17,19],15:[16],17:[18],19:[20,21,22],3:[31,33,39,56,60,67],31:[32],33:[42],6:[23],23:[24],7:[25,41],25:[26],44:[43,45],45:[52,53,54],64:[46,68,69,70],46:[47,48,49,50,51],47:[55],48:[61],37:[38],65:[66]};const child=new Set(Object.values(parents).flat());function node(parent, id) {
+const parents={8:[10,13,36],13:[14,27,28],1:[29,30],2:[9,11,57,59,63],4:[34,35],5:[12,15,17,19],15:[16],17:[18],19:[20,21,22],3:[31,33,39,56,60,67],31:[32],33:[42],6:[23],23:[24],7:[25,41],25:[26],44:[43,45],45:[52,53,54],64:[46,68,69,70],46:[47,48,49,50,51],47:[55],48:[61],37:[38],65:[66]};const parentByChild = new Map(Object.entries(parents).flatMap(([id, children]) =>
+  children.map(child => [child, Number(id)])));
+function node(parent, id, members) {
   const row = rowMap.get(id);
   if (!row) return;
   if (row.unavailable === true) {
@@ -130,9 +132,18 @@ const parents={8:[10,13,36],13:[14,27,28],1:[29,30],2:[9,11,57,59,63],4:[34,35],
   } else {
     parent = record(parent, row);
   }
-  for (const childId of parents[id] ?? []) node(parent, childId);
+  for (const childId of parents[id] ?? []) {
+    if (members.has(childId)) node(parent, childId, members);
+  }
 }
-for(const [name,ids] of d.groups){let g=detail(by("groups"),name+" · "+ids.filter(id=>liveNumbers.has(id)).length+" records","group");for(const id of ids)if(!child.has(id))node(g,id)}
+for (const [name, ids] of d.groups) {
+  const members = new Set(ids.filter(id => rowMap.has(id)));
+  const liveCount = [...members].filter(id => liveNumbers.has(id)).length;
+  const group = detail(by("groups"), name + " · " + liveCount + " records", "group");
+  for (const id of members) {
+    if (!members.has(parentByChild.get(id))) node(group, id, members);
+  }
+}
 for(const c of d.connected){let g=detail(by("connected"),c.name+" · "+(c.issues?.length??"unknown")+" visible records","group");el("p","Tree: "+(c.entries??"unverified")+" entries · SHA "+(c.sha||"unavailable")+(c.issuePageFull?" · first page only":"")+(c.errors?" · incomplete source read":""),g);if(c.roots)el("div",c.roots.join(" · "),detail(g,"Root tree paths")).className="pre";for(const r of c.issues||[])record(g,r,true)}
 body(detail(by("original"),"Modernization plan — original requirements"),d.original);let fs=detail(by("files"),d.files.length+" files (expand)");el("div",d.files.join("\n"),fs).className="pre";
 function filter(){let q=by("search").value.trim().toLowerCase(),s=by("status").value,all=[...document.querySelectorAll(".record")],matches=0;for(const r of all.reverse()){let own=(!q||r.dataset.text.includes(q))&&(!s||r.dataset.status===s), kids=[...r.querySelectorAll(".record")].some(k=>!k.hidden);r.hidden=!own&&!kids;if(own&&r.dataset.unavailable!=="true")matches++;if((q||s)&&!r.hidden&&r.tagName==="DETAILS")r.open=true}for(const g of document.querySelectorAll(".group")){g.hidden=!([...g.querySelectorAll(".record")].some(x=>!x.hidden))&&(!!q||!!s);if((q||s)&&!g.hidden)g.open=true}by("count").textContent=matches+" matching engineering records across the visible repository inventory."}by("search").addEventListener("input",filter);by("status").addEventListener("change",filter);by("expand").onclick=()=>document.querySelectorAll("details:not([hidden])").forEach(x=>{if(!x.closest("[hidden]"))x.open=true});by("collapse").onclick=()=>document.querySelectorAll("details").forEach(x=>x.open=false);filter();
