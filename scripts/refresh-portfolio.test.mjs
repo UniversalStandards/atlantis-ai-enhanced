@@ -469,6 +469,40 @@ test('dashboard renders a grouped child once under its parent when its grandpare
   assert.match(nodes.get('count').text, /^2 matching engineering records/);
 });
 
+test('refresh and render preserve a pull request reassigned away from its live parent', async () => {
+  const pull = reviewPull(39);
+  const issues = [pull, record(31), record(8), record(3)];
+  const read = readForReviews(issues, () => []);
+  const originalGroups = [['Engineering', [3, 39, 31]], ['Release', [8]]];
+  const original = replaceSnapshot(html, {
+    rows: [], groups: originalGroups, connected: [], critical: [], original: ''
+  });
+  const before = await refresh(original, read);
+  const [engineeringBefore] = renderDashboard(before).get('groups').children;
+  const [parentBefore] = engineeringBefore.querySelectorAll('.record');
+  assert.ok(parentBefore.querySelectorAll('.record').some(node =>
+    node.children[0].text === 'PR #39 · Task 39'));
+
+  const reassignedGroups = [['Engineering', [3, 31]], ['Release', [8, 39]]];
+  const reassigned = replaceSnapshot(original, {...before, groups: reassignedGroups});
+  const after = await refresh(reassigned, read);
+  assert.deepEqual(after.groups, reassignedGroups);
+
+  const nodes = renderDashboard(after);
+  const [engineering, release] = nodes.get('groups').children;
+  const recordTitles = node => node.querySelectorAll('.record').map(record => record.children[0].text);
+  assert.deepEqual(recordTitles(engineering), ['Issue #3 · Task 3', 'Issue #31 · Task 31']);
+  assert.deepEqual(recordTitles(release), ['Issue #8 · Task 8', 'PR #39 · Task 39']);
+  const [parent] = engineering.querySelectorAll('.record');
+  const [releaseIssue, movedPull] = release.querySelectorAll('.record');
+  assert.deepEqual(recordTitles(parent), ['Issue #31 · Task 31']);
+  assert.deepEqual(recordTitles(releaseIssue), []);
+  assert.ok(descendants(movedPull).some(node => node.href === pull.html_url));
+  assert.match(engineering.children[0].text, /Engineering · 2 records/);
+  assert.match(release.children[0].text, /Release · 2 records/);
+  assert.match(nodes.get('count').text, /^4 matching engineering records/);
+});
+
 test('dashboard renders review coverage and keeps matching external pull numbers separate', () => {
   const rows = [71, 72, 73].map(number => toRecord(reviewPull(number), true));
   const eventUrl = 'https://api.github.com/repos/' + commentRepo + '/issues/events/101';
