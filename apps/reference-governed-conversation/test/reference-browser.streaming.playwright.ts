@@ -208,7 +208,7 @@ for (const outcome of ["complete", "error"]) {
   });
 }
 
-test("returning to the same conversation keeps late stream completion out of the new view", async ({ page }) => {
+test("returning to the same conversation shows the saved reply without restoring the stream draft", async ({ page }) => {
   await page.goto(origin);
   await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
   await page.getByTestId("tenant-id").fill("tenant-a");
@@ -235,6 +235,7 @@ test("returning to the same conversation keeps late stream completion out of the
   await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
   await expect(page.locator("body")).toHaveAttribute("data-send-settled", "yes");
   await expect(selected).toHaveText(original);
+  await expect(page.locator("[data-context='messages']")).toHaveText("user:original message|assistant:<first> second");
   await expect(draft).toBeEmpty();
   await expect(result).toHaveText("opened");
   await expect(page.getByTestId("error")).toBeEmpty();

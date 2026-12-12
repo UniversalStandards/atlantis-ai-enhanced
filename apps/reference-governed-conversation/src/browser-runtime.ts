@@ -271,7 +271,17 @@ export function mountReferenceConversationBrowserApp(
       } finally {
         pendingSends.delete(scope);
       }
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        // The user may have returned to this conversation while its reply was pending.
+        // Refresh committed state without replaying the previous view's transient output.
+        if (result !== undefined && JSON.stringify(app.snapshotSessionState()) === scope) {
+          safeRender(
+            requireElement<HTMLElement>(document, '[data-testid="result"]').textContent ?? "",
+            requireElement<HTMLElement>(document, '[data-testid="error"]').textContent ?? "",
+          );
+        }
+        return;
+      }
       activeStream = null;
       renderDraft();
       safeRender(result, error);
