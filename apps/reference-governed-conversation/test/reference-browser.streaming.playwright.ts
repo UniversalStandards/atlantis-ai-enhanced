@@ -43,7 +43,7 @@ const fixture = `<!doctype html>
     <button data-testid="request-tool" hidden></button>
     <button data-testid="execute-tool" hidden></button>
     <button data-testid="approve-tool" hidden></button>
-    <button data-testid="delete-conversation" hidden></button>
+    <button data-testid="delete-conversation">Delete conversation</button>
     <section data-testid="shell" role="status" aria-live="polite"></section>
     <pre data-testid="audit-types"></pre>
     <pre data-testid="audit-message-contents"></pre>
@@ -210,4 +210,33 @@ test("returning to the same conversation keeps late stream completion out of the
   await expect(draft).toBeEmpty();
   await expect(result).toHaveText("opened");
   await expect(page.getByTestId("error")).toBeEmpty();
+});
+
+test("deleting during streaming prevents late content from returning to the view or audit", async ({ page }) => {
+  await page.goto(origin);
+  await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
+  await page.getByTestId("tenant-id").fill("tenant-a");
+  await page.getByTestId("user-id").fill("user-a");
+  await page.getByTestId("sign-in").click();
+  await page.getByTestId("create-conversation").click();
+  const result = page.getByTestId("result");
+  await expect(result).toHaveText(/^conversation-\d+$/);
+  const original = await result.innerText();
+  await page.getByTestId("message-input").fill("pending private message");
+  await page.getByTestId("send-message").click();
+  const draft = page.locator("[data-context='streaming-assistant']");
+  await expect(draft).toHaveText("<first>");
+  await page.getByTestId("delete-conversation").click();
+  await expect(result).toHaveText("deleted");
+  await expect(draft).toBeEmpty();
+  await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
+  await expect(page.locator("body")).toHaveAttribute("data-send-settled", "yes");
+  await expect(result).toHaveText("deleted");
+  await expect(draft).toBeEmpty();
+  await expect(page.getByTestId("error")).toBeEmpty();
+  await page.getByTestId("open-conversation-id").fill(original);
+  await page.getByTestId("open-conversation").click();
+  await expect(page.getByTestId("audit-types")).toHaveText("conversation.created|conversation.message|conversation.deleted");
+  await expect(page.getByTestId("audit-message-contents")).toHaveText("[deleted]");
+  await expect(page.locator("[data-context='messages']")).toBeEmpty();
 });
