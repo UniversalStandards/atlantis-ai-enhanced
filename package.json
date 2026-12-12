@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.14.0",
   "scripts": {
     "typecheck": "pnpm --recursive typecheck",
-    "test": "pnpm --recursive test",
+    "test": "node --test scripts/refresh-portfolio.test.mjs && pnpm --recursive test",
     "release:control:evidence": "node scripts/release-control-evidence.mjs",
     "release:control:enforce": "node scripts/release-control-evidence.mjs --enforce"
   },
