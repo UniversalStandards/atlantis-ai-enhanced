@@ -105,3 +105,28 @@ test("unknown run or mismatched effect fails closed", (t) => {
   assert.match(mismatch.stderr, /Synthetic draft does not match/);
   assert.deepEqual(reviews(), []);
 });
+
+for (const record of ["test", "review"]) {
+  test(`corrupt ${record} evidence is preserved and cannot authorize recovery`, (t) => {
+    const { directory, drafts, reviews, run } = fixture(t);
+    const start = record === "test" ? run("start", "--lose-acknowledgement") : run("start");
+    assert.equal(start.status, record === "test" ? 2 : 0);
+    const path = join(directory, `${record}-test-run.json`);
+    const original = JSON.parse(readFileSync(path, "utf8"));
+    const corrupt = JSON.stringify({ ...original, revision: "wrong-revision" });
+    writeFileSync(path, corrupt);
+    const draftName = `draft-${start.output.effectId}.json`;
+    const draftBytes = readFileSync(join(directory, draftName), "utf8");
+
+    for (const command of ["resume", "start"]) {
+      const attempt = run(command);
+      assert.equal(attempt.status, 1);
+      assert.equal(attempt.output, null);
+      assert.match(attempt.stderr, /evidence does not match the durable run identity/);
+      assert.equal(readFileSync(path, "utf8"), corrupt);
+      assert.deepEqual(drafts(), [draftName]);
+      assert.equal(readFileSync(join(directory, draftName), "utf8"), draftBytes);
+      assert.deepEqual(reviews(), record === "review" ? ["review-test-run.json"] : []);
+    }
+  });
+}
