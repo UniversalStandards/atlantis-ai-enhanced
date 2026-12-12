@@ -176,17 +176,28 @@ export function mountReferenceConversationBrowserApp(
   app: ReferenceConversationApp = defaultApp(document),
 ): void {
   const shell = requireElement<HTMLElement>(document, "[data-testid='shell']");
+  const pendingSends = new Set<string>();
+  let activeStream: { readonly revision: number; draft: string } | null = null;
+  const renderDraft = () => {
+    const draft = shell.querySelector<HTMLElement>("[data-context='streaming-assistant']");
+    if (draft !== null) draft.textContent = activeStream?.draft ?? "";
+  };
   const showError = (message: string) => {
     setText(document, "error", message);
     setText(document, "result", "");
   };
 
   const render = (result?: string, error?: string) => {
+    if (activeStream !== null && activeStream.revision !== app.getSessionRevision()) {
+      activeStream = null;
+      renderDraft();
+    }
     persistSessionState(document, app);
     reflectSessionState(document, app);
     const view = app.view();
     const auditEvents = view.auditEvents;
     shell.innerHTML = renderReferenceAppShell(view);
+    renderDraft();
     setText(
       document,
       "audit-types",
@@ -206,9 +217,9 @@ export function mountReferenceConversationBrowserApp(
     setText(document, "error", error ?? "");
     setText(document, "result", result ?? "");
   };
-  const safeRender = async (result?: string, error?: string) => {
+  const safeRender = (result?: string, error?: string) => {
     try {
-      await render(result, error);
+      render(result, error);
     } catch (cause) {
       showError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -235,8 +246,37 @@ export function mountReferenceConversationBrowserApp(
     app.openConversation(readValue(document, "open-conversation-id"));
     return "opened";
   }, safeRender);
-  bindClick(document, "send-message", async () =>
-    (await app.sendMessage(readValue(document, "message-input"))).join(""), safeRender);
+  requireElement<HTMLButtonElement>(document, "[data-testid='send-message']").addEventListener(
+    "click",
+    async () => {
+      const scope = JSON.stringify(app.snapshotSessionState());
+      if (pendingSends.has(scope)) return;
+      const revision = app.getSessionRevision();
+      const stream = { revision, draft: "" };
+      pendingSends.add(scope);
+      activeStream = stream;
+      const isCurrent = () => activeStream === stream && app.getSessionRevision() === revision;
+      let result: string | undefined;
+      let error: string | undefined;
+      try {
+        const response = app.sendMessage(readValue(document, "message-input"), (chunk) => {
+          if (!isCurrent()) return;
+          stream.draft += chunk;
+          renderDraft();
+        });
+        safeRender();
+        result = (await response).join("");
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : String(cause);
+      } finally {
+        pendingSends.delete(scope);
+      }
+      if (!isCurrent()) return;
+      activeStream = null;
+      renderDraft();
+      safeRender(result, error);
+    },
+  );
   bindClick(document, "request-tool", () =>
     app.requestHarmlessTool(readValue(document, "tool-name")).approvalId, safeRender);
   bindClick(document, "execute-tool", () => app.executePendingTool(), safeRender);
@@ -252,7 +292,7 @@ export function mountReferenceConversationBrowserApp(
 
   try {
     restoreSessionState(document, app);
-    void safeRender();
+    safeRender();
   } catch (cause) {
     showError(cause instanceof Error ? cause.message : String(cause));
   }

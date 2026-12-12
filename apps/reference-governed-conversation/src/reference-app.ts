@@ -56,6 +56,7 @@ export class ReferenceConversationApp {
   private currentIdentity: ReferenceIdentity | null = null;
   private currentConversationId: string | null = null;
   private pendingApproval: ApprovalRequest | null = null;
+  private sessionRevision = 0;
 
   public constructor(
     private readonly service: GovernedConversationService = new GovernedConversationService(),
@@ -63,6 +64,7 @@ export class ReferenceConversationApp {
 
   public signIn(identity: ReferenceIdentity): ReferenceIdentity {
     this.currentIdentity = copyIdentity(identity);
+    this.sessionRevision += 1;
     return this.currentIdentity;
   }
 
@@ -70,18 +72,24 @@ export class ReferenceConversationApp {
     this.currentIdentity = null;
     this.currentConversationId = null;
     this.pendingApproval = null;
+    this.sessionRevision += 1;
   }
 
   public createConversation(): string {
     const identity = this.requireSignedInIdentity();
     const conversationId = this.service.createConversation(identity.tenantId, identity.userId);
     this.currentConversationId = conversationId;
+    this.sessionRevision += 1;
     this.pendingApproval = null;
     return conversationId;
   }
 
   public openConversation(conversationId: string): void {
-    this.currentConversationId = requireNonEmpty(conversationId, "conversationId");
+    const nextConversationId = requireNonEmpty(conversationId, "conversationId");
+    if (nextConversationId !== this.currentConversationId) {
+      this.currentConversationId = nextConversationId;
+      this.sessionRevision += 1;
+    }
     if (this.currentIdentity === null) {
       this.pendingApproval = null;
       return;
@@ -99,10 +107,21 @@ export class ReferenceConversationApp {
     }
   }
 
-  public async sendMessage(content: string): Promise<readonly string[]> {
+  public async sendMessage(
+    content: string,
+    onChunk?: (chunk: string) => void,
+  ): Promise<readonly string[]> {
     const { identity, conversationId } = this.requireSession();
     this.ensureOwnedConversation(identity, conversationId);
-    return this.service.sendMessage(identity, conversationId, requireNonEmpty(content, "content"));
+    const revision = this.sessionRevision;
+    return this.service.sendMessage(
+      identity,
+      conversationId,
+      requireNonEmpty(content, "content"),
+      onChunk === undefined ? undefined : (chunk) => {
+        if (revision === this.sessionRevision) onChunk(chunk);
+      },
+    );
   }
 
   public requestHarmlessTool(toolName: string): ApprovalRequest {
@@ -161,6 +180,7 @@ export class ReferenceConversationApp {
     this.service.deleteConversation(identity, conversationId);
     this.currentConversationId = null;
     this.pendingApproval = null;
+    this.sessionRevision += 1;
   }
 
   public readConversation(): ConversationSnapshot {
@@ -215,6 +235,10 @@ export class ReferenceConversationApp {
       identity: this.currentIdentity,
       conversationId: this.currentConversationId,
     });
+  }
+
+  public getSessionRevision(): number {
+    return this.sessionRevision;
   }
 
   public restoreSessionState(state: ReferenceBrowserSessionState): void {
@@ -273,6 +297,7 @@ export function renderReferenceAppShell(view: ReferenceBrowserView): string {
     `<section data-context='identity'>${escapeHtml(identityLine)}</section>`,
     `<section data-context='conversation'>${escapeHtml(view.conversationId ?? "none")}</section>`,
     `<section data-context='messages'>${escapeHtml(messageLines.join("|"))}</section>`,
+    "<section data-context='streaming-assistant' aria-live='polite'></section>",
     `<section data-context='pending-approval'>${escapeHtml(approvalLine)}</section>`,
     `<section data-context='policy'>${escapeHtml(policyLine)}</section>`,
     `<section data-context='audit'>${escapeHtml(auditLines.join("|"))}</section>`,

@@ -705,3 +705,17 @@ describe("governed conversation vertical slice", () => {
     ).toThrow(ConversationApprovalStateError);
   });
 });
+
+it("propagates a chunk observer failure without persisting an incomplete assistant reply", async () => {
+  const service = new GovernedConversationService();
+  const id = service.createConversation(actor.tenantId, actor.userId);
+  const observerFailure = new Error("observer failed");
+  const observed: string[] = [];
+  await expect(service.sendMessage(actor, id, "hello atlantis", (chunk) => {
+    observed.push(chunk);
+    throw observerFailure;
+  })).rejects.toBe(observerFailure);
+  expect(observed).toHaveLength(1);
+  expect(service.readConversation(actor, id).messages.map(({ role, content }) => ({ role, content })))
+    .toEqual([{ role: "user", content: "hello atlantis" }]);
+});
