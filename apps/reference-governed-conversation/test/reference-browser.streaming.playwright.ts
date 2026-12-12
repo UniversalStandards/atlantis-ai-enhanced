@@ -144,6 +144,34 @@ test("renders the first assistant chunk before the provider completes and stores
   await expect(page.getByTestId("error")).toBeEmpty();
 });
 
+test("ignores a concurrent send in the same conversation and accepts a later send", async ({ page }) => {
+  await page.goto(origin);
+  await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
+  await page.getByTestId("tenant-id").fill("tenant-a");
+  await page.getByTestId("user-id").fill("user-a");
+  await page.getByTestId("sign-in").click();
+  await page.getByTestId("create-conversation").click();
+
+  const input = page.getByTestId("message-input");
+  const send = page.getByTestId("send-message");
+  const draft = page.locator("[data-context='streaming-assistant']");
+  const contents = page.getByTestId("audit-message-contents");
+  await input.fill("first request");
+  await send.click();
+  await expect(draft).toHaveText("<first>");
+  await input.fill("overlapping request");
+  await send.click();
+  await expect(contents).toHaveText("first request");
+  await expect(draft).toHaveText("<first>");
+
+  await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
+  await expect(contents).toHaveText("first request|<first> second");
+  await input.fill("later request");
+  await send.click();
+  await expect(contents).toHaveText("first request|<first> second|later request|<first> second");
+  await expect(page.getByTestId("error")).toBeEmpty();
+});
+
 for (const outcome of ["complete", "error"]) {
   test(`keeps tenant B isolated when tenant A's stream settles with ${outcome}`, async ({ page }) => {
     await page.goto(`${origin}/?outcome=${outcome}`);
