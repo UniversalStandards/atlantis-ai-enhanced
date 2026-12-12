@@ -130,3 +130,35 @@ for (const record of ["test", "review"]) {
     }
   });
 }
+
+test("interruption before test publication preserves intent and requires reconciliation", (t) => {
+  const { directory, run } = fixture(t);
+  const hook = `
+    const fs = require("node:fs");
+    const link = fs.linkSync;
+    fs.linkSync = (source, target) => {
+      if (require("node:path").basename(target) === "test-test-run.json") process.exit(86);
+      return link(source, target);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `;
+  const hookDirectory = mkdtempSync(join(tmpdir(), "issue7-interrupt-"));
+  t.after(() => rmSync(hookDirectory, { recursive: true, force: true }));
+  const hookPath = join(hookDirectory, "interrupt.cjs");
+  writeFileSync(hookPath, hook);
+  const interrupted = spawnSync(process.execPath, [
+    "--require", hookPath, executable, "start", "--directory", directory, "--run-id", "test-run",
+  ]);
+  assert.equal(interrupted.status, 86);
+  const names = readdirSync(directory).sort();
+  const intent = readFileSync(join(directory, "run-test-run.json"), "utf8");
+  assert.deepEqual(names.filter((name) => name.endsWith(".json")), ["run-test-run.json"]);
+  for (const command of ["resume", "start"]) {
+    const attempt = run(command);
+    assert.equal(attempt.status, 2);
+    assert.equal(attempt.output.status, "reconciliation-required");
+    assert.equal(attempt.output.effectId, JSON.parse(intent).effectId);
+    assert.equal(readFileSync(join(directory, "run-test-run.json"), "utf8"), intent);
+    assert.deepEqual(readdirSync(directory).sort(), names);
+  }
+});
