@@ -60,3 +60,13 @@ The [issue closure](https://github.com/UniversalStandards/atlantis-ai-enhanced/i
 | Circuit breakers and escalation records | [Workflow tests](../../packages/contracts/test/workflow-orchestration.test.ts) assert supervisor escalation. | Demonstrate the configured breaker transition and its escalation record under the same failure. |
 | Deterministic fixture replay | [Replay evidence tests](../../packages/event-store/test/execution-replay-evidence.test.ts) compare repeated canonical projections and reject divergence and fixture substitution. | Replay the recorded candidate trace and compare its evidence. |
 | OpenTelemetry export | [Exporter tests](../../packages/event-store/test/opentelemetry-release-exporter.test.ts) exercise span projection, adapter delivery and sink failure. | Verify downstream receipt on an authorized collector and evidence retention through an export failure. |
+
+## Provider evaluation and bounded refinement (#6)
+
+[Issue #6](https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/6) requires coding and conversation scorecards plus a benchmark report comparing a mock with a real provider. [PR #24](https://github.com/UniversalStandards/atlantis-ai-enhanced/pull/24) supplies the bounded benchmark harness.
+
+| Requirement | Evidence at sprint `68cd0a80` | Remaining acceptance work |
+|---|---|---|
+| Coding and conversation regression fixtures | The [benchmark tests](../../packages/event-store/src/__tests__/provider-neutral-benchmark.test.ts) exercise bounded coding refinement, deterministic conversation scoring, evaluator failure and exhausted budgets. | Establish versioned golden datasets and representative correctness, safety, grounding and tool-use evaluations for both workflows. |
+| Model comparison and measurements | The [benchmark contract](../../packages/event-store/src/provider-neutral-benchmark.ts) records measurements and validates supplied metrics. Tests reject fabricated measurements for gated real-provider evidence. | Run the same authorized benchmark with a real provider and mock, then retain the report with latency, cost and configuration provenance. |
+| Promotion, tool loops and coordination failures | The harness enforces a refinement budget and a score threshold. | Trace these results to workflow, prompt and model promotion decisions. Exercise tool-loop detection and worker coordination failures separately. |
