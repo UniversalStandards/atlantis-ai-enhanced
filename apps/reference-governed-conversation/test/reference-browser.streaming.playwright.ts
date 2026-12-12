@@ -39,7 +39,7 @@ const fixture = `<!doctype html>
     <button data-testid="create-conversation">Create conversation</button>
     <button data-testid="send-message">Send message</button>
     <button data-testid="sign-out" hidden></button>
-    <button data-testid="open-conversation" hidden></button>
+    <button data-testid="open-conversation">Open conversation</button>
     <button data-testid="request-tool" hidden></button>
     <button data-testid="execute-tool" hidden></button>
     <button data-testid="approve-tool" hidden></button>
@@ -179,3 +179,35 @@ for (const outcome of ["complete", "error"]) {
     await expect(page.getByTestId("audit-message-contents")).toBeEmpty();
   });
 }
+
+test("returning to the same conversation keeps late stream completion out of the new view", async ({ page }) => {
+  await page.goto(origin);
+  await expect(page.locator("[data-context='identity']")).toHaveText("signed-out");
+  await page.getByTestId("tenant-id").fill("tenant-a");
+  await page.getByTestId("user-id").fill("user-a");
+  await page.getByTestId("sign-in").click();
+  await page.getByTestId("create-conversation").click();
+  const result = page.getByTestId("result");
+  await expect(result).toHaveText(/^conversation-\d+$/);
+  const original = await result.innerText();
+  await page.getByTestId("message-input").fill("original message");
+  await page.getByTestId("send-message").click();
+  const draft = page.locator("[data-context='streaming-assistant']");
+  await expect(draft).toHaveText("<first>");
+
+  await page.getByTestId("create-conversation").click();
+  const selected = page.locator("[data-context='conversation']");
+  await expect(selected).not.toHaveText(original);
+  await page.getByTestId("open-conversation-id").fill(original);
+  await page.getByTestId("open-conversation").click();
+  await expect(selected).toHaveText(original);
+  await expect(draft).toBeEmpty();
+  await expect(result).toHaveText("opened");
+
+  await page.evaluate(() => document.dispatchEvent(new Event("release-second-chunk")));
+  await expect(page.locator("body")).toHaveAttribute("data-send-settled", "yes");
+  await expect(selected).toHaveText(original);
+  await expect(draft).toBeEmpty();
+  await expect(result).toHaveText("opened");
+  await expect(page.getByTestId("error")).toBeEmpty();
+});
