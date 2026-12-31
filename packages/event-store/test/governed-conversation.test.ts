@@ -273,6 +273,39 @@ describe("governed conversation vertical slice", () => {
     expect(redactedMessages).toEqual(["[deleted]", "[deleted]"]);
   });
 
+  it("persists normalized model metadata from an injected adapter", async () => {
+    const store = new InMemoryEventStore();
+    const model = { family: "example", capability: "conversation", internal: "adapter-only" };
+    const service = new GovernedConversationService(store, {
+      model,
+      async *stream() {
+        model.family = "changed-during-stream";
+        yield "adapter response";
+      },
+    });
+    const id = service.createConversation(actor.tenantId, actor.userId);
+
+    expect(await service.sendMessage(actor, id, "hello")).toEqual(["adapter response"]);
+
+    const reloaded = new GovernedConversationService(store);
+    expect(reloaded.readConversation(actor, id).messages[1]?.model).toEqual({
+      family: "example",
+      capability: "conversation",
+    });
+  });
+
+  it("omits model provenance when an injected adapter only streams text", async () => {
+    const service = new GovernedConversationService(undefined, {
+      async *stream() {
+        yield "adapter response";
+      },
+    });
+    const id = service.createConversation(actor.tenantId, actor.userId);
+
+    expect(await service.sendMessage(actor, id, "hello")).toEqual(["adapter response"]);
+    expect(service.readConversation(actor, id).messages[1]).not.toHaveProperty("model");
+  });
+
   it("records policy denial and blocks approved tool execution when policy rejects the request", () => {
     const service = new GovernedConversationService(
       undefined,
