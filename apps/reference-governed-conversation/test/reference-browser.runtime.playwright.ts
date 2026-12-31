@@ -224,3 +224,75 @@ test("fails closed for cross-tenant access in the browser and preserves redacted
     "conversation access denied for tenant/user context",
   );
 });
+
+const ownerTenantId = "tenant-a";
+const ownerUserId = "user-a";
+
+for (const { changedId, tenantId, userId } of [
+  { changedId: "tenant", tenantId: "tenant-b", userId: ownerUserId },
+  { changedId: "user", tenantId: ownerTenantId, userId: "user-b" },
+]) {
+  test(`isolates a live conversation when only the ${changedId} changes`, async ({ page }) => {
+    await page.goto(origin);
+
+    const identity = page.locator("[data-context='identity']");
+    const conversation = page.locator("[data-context='conversation']");
+    const messages = page.locator("[data-context='messages']");
+    const pendingApproval = page.locator("[data-context='pending-approval']");
+    const auditTypes = page.getByTestId("audit-types");
+    const auditMessages = page.getByTestId("audit-message-contents");
+    const error = page.getByTestId("error");
+    const ownerConversationId = "conversation-1";
+    const ownerMessage = "owner-only conversation content";
+
+    await page.getByTestId("tenant-id").fill(ownerTenantId);
+    await page.getByTestId("user-id").fill(ownerUserId);
+    await page.getByTestId("sign-in").click();
+    await expect(identity).toHaveText(`tenant=${ownerTenantId};user=${ownerUserId}`);
+    await page.getByTestId("create-conversation").click();
+    await expect(conversation).toHaveText(ownerConversationId);
+    await page.getByTestId("message-input").fill(ownerMessage);
+    await page.getByTestId("send-message").click();
+    await expect(messages).toHaveText(`user:${ownerMessage}|assistant:mock:${ownerMessage}`);
+    await expect(auditMessages).toHaveText(`${ownerMessage}|mock:${ownerMessage}`);
+    await page.getByTestId("message-input").clear();
+    await page.getByTestId("request-tool").click();
+    await expect(pendingApproval).toContainText("approval-");
+    const ownerApproval = await pendingApproval.innerText();
+    await expect(auditTypes).toContainText("conversation.tool.requested");
+
+    await page.getByTestId("tenant-id").fill(tenantId);
+    await page.getByTestId("user-id").fill(userId);
+    await page.getByTestId("sign-in").click();
+    await expect(identity).toHaveText(`tenant=${tenantId};user=${userId}`);
+    await expect(conversation).toHaveText("none");
+    await expect(messages).toBeEmpty();
+    await expect(pendingApproval).toHaveText("none");
+    await expect(auditTypes).toBeEmpty();
+    await expect(auditMessages).toBeEmpty();
+
+    await page.getByTestId("open-conversation-id").fill(ownerConversationId);
+    await page.getByTestId("open-conversation").click();
+    await expect(page.getByTestId("result")).toHaveText("opened");
+    await expect(conversation).toHaveText("none");
+    await expect(messages).toBeEmpty();
+    await expect(pendingApproval).toHaveText("none");
+    await expect(auditTypes).toBeEmpty();
+    await expect(auditMessages).toBeEmpty();
+    await page.getByTestId("request-tool").click();
+    await expect(error).toHaveText("conversation access denied for tenant/user context");
+
+    await page.getByTestId("tenant-id").fill(ownerTenantId);
+    await page.getByTestId("user-id").fill(ownerUserId);
+    await page.getByTestId("sign-in").click();
+    await expect(identity).toHaveText(`tenant=${ownerTenantId};user=${ownerUserId}`);
+    await page.getByTestId("open-conversation-id").fill(ownerConversationId);
+    await page.getByTestId("open-conversation").click();
+    await expect(conversation).toHaveText(ownerConversationId);
+    await expect(messages).toHaveText(`user:${ownerMessage}|assistant:mock:${ownerMessage}`);
+    await expect(pendingApproval).toHaveText(ownerApproval);
+    await expect(auditTypes).toContainText("conversation.tool.requested");
+    await expect(auditMessages).toHaveText(`${ownerMessage}|mock:${ownerMessage}`);
+    await expect(error).toBeEmpty();
+  });
+}
