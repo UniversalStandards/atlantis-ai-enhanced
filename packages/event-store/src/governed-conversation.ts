@@ -350,7 +350,12 @@ export class GovernedConversationService {
    }
    throw new ConversationApprovalStateError("conversation identity could not be allocated");
   }
-  public async sendMessage(identity: ConversationIdentity, id: string, content: string): Promise<readonly string[]> {
+  public async sendMessage(
+    identity: ConversationIdentity,
+    id: string,
+    content: string,
+    onChunk?: (chunk: string) => void,
+  ): Promise<readonly string[]> {
    this.refreshCounterFromStore();
    const record = this.requireActiveConversation(identity, id);
    const normalizedContent = requireNonEmpty("content", content);
@@ -359,7 +364,11 @@ export class GovernedConversationService {
      ? undefined
      : Object.freeze({ family: providerModel.family, capability: providerModel.capability });
    const userMessage = this.append(id, "conversation.message", { tenantId: record.snapshot.tenantId, userId: record.snapshot.userId, message: Object.freeze({ id: this.nextId("message"), role: "user", content: normalizedContent }) }, record.streamVersion);
-   const chunks: string[] = []; for await (const chunk of this.provider.stream(normalizedContent)) chunks.push(chunk);
+   const chunks: string[] = [];
+   for await (const chunk of this.provider.stream(normalizedContent)) {
+     chunks.push(chunk);
+     onChunk?.(chunk);
+   }
    const message: ConversationMessage = Object.freeze({
      id: this.nextId("message"),
      role: "assistant",
