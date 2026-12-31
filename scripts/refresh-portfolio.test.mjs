@@ -542,6 +542,12 @@ function renderDashboard(data) {
   const matchesClass = (node, selector) => node.className?.split(' ').includes(selector.slice(1));
   const createNode = tag => ({
     tagName: tag?.toUpperCase(), dataset: {}, value: '', children: [],
+    hrefWrites: [],
+    set href(value) { this.hrefWrites.push(value); this.linkUrl = new URL(value); },
+    get href() { return this.linkUrl?.href; },
+    set pathname(value) { this.linkUrl.pathname = value; },
+    set search(value) { this.linkUrl.search = value; },
+    set hash(value) { this.linkUrl.hash = value; },
     append(child) { this.children.push(child); },
     addEventListener() {},
     querySelectorAll(selector) {
@@ -562,7 +568,7 @@ function renderDashboard(data) {
     }
   };
   document.getElementById('data').textContent = page.match(/id="data">([\s\S]*?)<\/script>/)[1];
-  runInNewContext(page.match(/<\/script><script>([\s\S]*?)<\/script>/)[1], {document});
+  runInNewContext(page.match(/<\/script><script>([\s\S]*?)<\/script>/)[1], {document, URL});
   return nodes;
 }
 
@@ -987,4 +993,20 @@ test('rendered close and reopen events preserve chronological source links after
   const links = descendants(group).map(node => node.href).filter(url => url?.includes('/issues/events/'));
   assert.deepEqual(links, [closed.url, reopened.url]);
   assert.match(group.text, /closed.*reopened/s);
+});
+
+
+test('dashboard constructs links from a fixed trusted origin without raw DOM URL assignment', () => {
+  const snapshot = {head: checkHead, groups: [], critical: [], files: [], original: '', connected: []};
+  const valid = 'https://github.com/UniversalStandards/atlantis-ai-enhanced/issues/8?tab=activity#issuecomment-1';
+  const rows = [
+    {...toRecord(record(64), true), url: 'https://github.com.evil.invalid/path'},
+    {...toRecord(record(8), true), url: valid},
+    {...toRecord(reviewPull(10), true), url: 'javascript:alert(1)'}
+  ];
+  const footer = renderDashboard({...snapshot, rows}).get('sources');
+  const links = descendants(footer).filter(node => node.href);
+  assert.deepEqual(links.map(node => node.href), [valid]);
+  assert.deepEqual(links[0].hrefWrites, ['https://github.com/']);
+  assert.equal(links[0].rel, 'noopener noreferrer');
 });
