@@ -29,9 +29,14 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@atlantis/contracts": "workspace:*"
+    "@atlantis/contracts": "workspace:*",
+    "@opentelemetry/api": "1.9.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.221.0",
+    "@opentelemetry/resources": "2.10.0",
+    "@opentelemetry/sdk-trace": "2.10.0"
   },
   "devDependencies": {
+    "@types/node": "22.20.3",
     "typescript": "^5.9.0",
     "vitest": "^4.1.12"
   }
