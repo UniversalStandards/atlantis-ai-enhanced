@@ -68,14 +68,14 @@ function evaluateRuleset(ruleset, branchName) {
   const requiredChecks = statusRule?.parameters?.required_status_checks ?? [];
   const requiredCheckConfigured = requiredChecks.some((check) => check?.context === requiredCheck && Number(check?.integration_id) === requiredAppId);
   const approvingReviewsRequired = Number(prRule?.parameters?.required_approving_review_count ?? 0) >= 1;
-  const bypassActors = Array.isArray(ruleset?.bypass_actors) ? ruleset.bypass_actors : [];
-  const bypassFree = bypassActors.length === 0;
+  const bypassActors = Array.isArray(ruleset?.bypass_actors) ? ruleset.bypass_actors : null;
+  const bypassFree = bypassActors !== null && bypassActors.length === 0;
   return {
     id: ruleset?.id ?? null, name: ruleset?.name ?? null, enforcement: ruleset?.enforcement ?? null, target: ruleset?.target ?? null,
     applies_to_branch: applies,
     pull_request_reviews_required: applies && approvingReviewsRequired,
     required_check_configured: applies && requiredCheckConfigured,
-    bypass_actor_count: bypassActors.length,
+    bypass_actor_count: bypassActors?.length ?? null,
     bypass_free: bypassFree,
     release_control_enforced: applies && approvingReviewsRequired && requiredCheckConfigured && bypassFree,
   };
@@ -102,6 +102,11 @@ function runSelfTest() {
   const excluded = evaluateRuleset({ ...fixture, conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/main"] } } }, "main");
   const insufficientReview = evaluateRuleset({ ...fixture, rules: fixture.rules.map((rule) => rule.type === "pull_request" ? { ...rule, parameters: { required_approving_review_count: 0 } } : rule) }, "main");
   const bypassed = evaluateRuleset({ ...fixture, bypass_actors: [{ actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] }, "main");
+
+  const omittedBypass = { ...fixture };
+  delete omittedBypass.bypass_actors;
+  const unknownBypass = evaluateRuleset(omittedBypass, "main");
+  const malformedBypass = evaluateRuleset({ ...fixture, bypass_actors: null }, "main");
 
   const classicFixture = {
     branchProtected: true,
@@ -140,6 +145,8 @@ function runSelfTest() {
     [excluded.release_control_enforced === false, "excluded branch must not satisfy ruleset"],
     [insufficientReview.release_control_enforced === false, "zero approving reviews must not satisfy ruleset"],
     [bypassed.release_control_enforced === false, "ruleset bypass actors must fail closed"],
+    [unknownBypass.release_control_enforced === false && unknownBypass.bypass_free === false && unknownBypass.bypass_actor_count === null, "missing bypass metadata must fail closed"],
+    [malformedBypass.release_control_enforced === false && malformedBypass.bypass_free === false && malformedBypass.bypass_actor_count === null, "malformed bypass metadata must fail closed"],
     [classicPositive.release_control_enforced === true, "positive classic protection fixture must enforce release control"],
     [classicZeroReview.release_control_enforced === false, "classic protection with zero approving reviews must fail closed"],
     [classicAdminBypass.release_control_enforced === false, "classic protection without admin enforcement must fail closed"],
